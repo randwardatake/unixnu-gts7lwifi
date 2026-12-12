@@ -1,32 +1,34 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Samsung Galaxy Tab S7+ Wi-Fi (SM-T970, gts7xlwifi), Qualcomm SM8250.
+// Samsung Galaxy Tab S7 Wi-Fi (SM-T870, gts7lwifi), Qualcomm SM8250.
 //
-// Memory and reserved regions come from this tablet's live recovery FDT,
-// recorded in ../board-t970/hardware.json (2026-10-29), and the Samsung
-// kernel source pascua28/android_kernel_samsung_sm8250@159176c
-// (../native-kernel-source/upstream/arch/arm64/boot/dts/samsung/gts7xl/).
+// Adapted for T870 from UniXNU-gts7xlwifi (SM-T970) on 2026-12-11.
+// Memory map comes from the mainline pmOS DTS (patch 0002,
+// sm8250-samsung-gts7lwifi.dts): two banks, 8 GiB total. The T870 live
+// FDT/reserved-memory split still needs on-device capture; the reserved
+// region list below follows 0002's stock-bootloader values.
 
 /dts-v1/;
 /include/ "sm8250.dtsi"
 
 / {
-    model = "Samsung Galaxy Tab S7+ Wi-Fi (SM-T970)";
-    compatible = "samsung,gts7xlwifi", "qcom,sm8250";
+    model = "Samsung Galaxy Tab S7 Wi-Fi (SM-T870)";
+    compatible = "samsung,gts7lwifi", "qcom,sm8250";
 
     // One span from 0x80000000 to the end of the last bank, as UniXNU-alioth
-    // does. Measured banks: 0x80000000..0xbbb00000, 0xc0000000..0x180000000,
-    // 0x180000000..0x280000000. The hole at 0xbbb00000 and the UEFI state in
-    // 0xc0000000..0xd0000000 are not described here: the ADT reads only this
-    // node, and DarwinBoot takes its owned window from the UEFI memory map
-    // (GetMemoryMap + AllocateAddress), never from reserved descriptors.
+    // does and as T970's gts7xlwifi.dts. Measured banks (mainline DTS 0002):
+    // 0x80000000+0x3cc00000, 0xc0000000+0x140000000. The hole at
+    // 0xbbc00000..0xc0000000 and the UEFI state inside the second bank are
+    // not described here: the ADT reads only this node and devicetree.py
+    // requires one contiguous range, and DarwinBoot takes its owned window
+    // from the UEFI memory map, never from reserved descriptors.
     memory@80000000 {
         device_type = "memory";
-        reg = <0 0x80000000 0x2 0x00000000>;
+        reg = <0 0x80000000 0x1 0x80000000>;
     };
 
-    // The radio as wifid's launchd condition looks for it (/arm-io/wlan, as UniXNU-sheng exports its WCN7850). Disabled, so the ADT
-    // and the default boot stay as they are: launchd would otherwise start wifid with no interface behind it. A Wi-Fi payload
+    // The radio as wifid's launchd condition looks for it (/arm-io/wlan, as UniXNU-sheng exports its WCN7850). A Wi-Fi payload
     // (t970-wifi=6, package/T970WifiStack.cpp, which also fills local-mac-address at run time) sets it to "okay".
+    // T870 hardware is identical to T970 here: QCA6390 17cb:1101, PERST 79 / CLKREQ 80 / WLAN_EN 90 (mainline 0017).
     wlan {
         compatible = "qcom,qca6390";
         unixnu,adt-name = "wlan";
@@ -70,7 +72,7 @@
 &cpu1 { unixnu,cluster-type = "E"; unixnu,die-cluster-id = <0>; unixnu,cluster-core-id = <1>; };
 &cpu2 { unixnu,cluster-type = "E"; unixnu,die-cluster-id = <0>; unixnu,cluster-core-id = <2>; };
 &cpu3 { unixnu,cluster-type = "E"; unixnu,die-cluster-id = <0>; unixnu,cluster-core-id = <3>; };
-// gts7xlwifi-next: the porting guide's platform step (E/P clusters, Edge scheduler keeps the UI on P) now that IPIs reach every core.
+// gts7lwifi: same SM8250 cluster layout as UniXNU-gts7xlwifi (4 Silver + 3 Gold + 1 Prime).
 // periph14: three scheduling clusters, 4 Silver (0) + 3 Gold (1) + 1 Prime (2) = the EPSS frequency domains (t970-three-clusters.patch).
 &cpu4 { unixnu,cluster-type = "P"; unixnu,die-cluster-id = <1>; unixnu,cluster-core-id = <0>; };
 &cpu5 { unixnu,cluster-type = "P"; unixnu,die-cluster-id = <1>; unixnu,cluster-core-id = <1>; };

@@ -2,28 +2,24 @@
 // The packet and level arithmetic for this board's panel brightness, kept out of the driver so a
 // host test can check it against the vendor kernel's own rules without a device.
 //
-// gts7xlwifi: the panel is ss_dsi_panel_S6TUUM3_AMSA24VU01_WQXGA (live FDT bootargs
-// dsi_display0=ss_dsi_panel_S6TUUM3_AMSA24VU01_WQXGA), dsi_cmd_mode, bl_ctrl_dcs, split over DSI0 and
-// DSI1. Samsung's driver (techpack/display/msm/samsung/S6TUUM3_AMSA24VU01/ss_dsi_panel_S6TUUM3_AMSA24VU01.c
-// ss_brightness_gamma_mode2_normal, and samsung,gamma_mode2_normal_tx_cmds_revA in
-// dsi_panel_S6TUUM3_AMSA24VU01_wqxga_octa_cmd.dtsi) sends three DCS long writes for every normal level:
-//   68 19 20 00 14
-//   51 DBV[7:0] DBV[10:8]          (low byte first: tx_buf[1] = get_bit(dbv, 0, 8), tx_buf[2] = get_bit(dbv, 8, 3))
-//   53 20                          (0x28 turns the panel's own smooth dimming on; this driver fades itself)
-// The level is the DBV (gm2_wrdisbv) of samsung,candela_map_table_revA: 10 at 2 nits up to 2047 at 420 nits
-// (bl_level 0..255). Higher levels are the HBM table, which needs other commands and is not used here.
+// gts7lwifi (SM-T870): the panel is the NT36523 CSOT, dual DSI C-PHY 3 lanes each, VIDEO mode
+// (mainline patches 0015/0016). Brightness is the MIPI DCS 0x51 "set_display_brightness_large"
+// (mipi_dsi_dcs_set_display_brightness_large): a 16-bit value, big-endian hi byte first, on BOTH
+// links, range 0..462 (0015 desc.max_brightness=462, default min(512, 462/2)=231). That is the
+// whole per-level sequence; there is no 0x68 gamma or 0x53 control write, unlike the T970
+// S6TUUM3 panel this file originally described.
 #ifndef BACKLIGHT_CORE_H
 #define BACKLIGHT_CORE_H
 #include <stdint.h>
 
 enum {
-  BL_MAX_LEVEL = 2047,       // candela_map_table_revA bl_level 255: DBV 2047, 420 nits
-  BL_MIN_LEVEL = 10,         // candela_map_table_revA bl_level 0: DBV 10, 2 nits
-  BL_DEFAULT_LEVEL = 1029,   // bl_level 128 (about 210 nits), the middle of the table
+  BL_MAX_LEVEL = 462,        // 0015 desc.max_brightness
+  BL_MIN_LEVEL = 0,          // DCS 0x51 value 0 is accepted by the panel (init sequence writes it)
+  BL_DEFAULT_LEVEL = 231,    // min(512, 462/2) as mainline's backlight default
   BL_DCS_BRIGHTNESS = 0x51, BL_DCS_BRIGHTNESS_GET = 0x52, BL_DCS_CONTROL = 0x53,
   BL_DCS_DISPLAY_ON = 0x29, BL_DCS_DISPLAY_OFF = 0x28,
   BL_DCS_SLEEP_OUT = 0x11, BL_DCS_SLEEP_IN = 0x10,
-  BL_MAX_PACKET_WORDS = 4,   // header plus up to 12 payload bytes
+  BL_MAX_PACKET_WORDS = 6,   // header plus up to 20 payload bytes (one init-sequence write fits)
 };
 
 // The four header bytes of a MIPI packet, in order, as dsi_ctrl_copy_and_pad_cmd lays them out
@@ -67,15 +63,15 @@ static inline unsigned bl_pack_long_write(const uint8_t *bytes, unsigned count, 
   return 1u + payload_words;
 }
 
-// The DCS 0x51 parameters for a DBV, in the panel's order: [7:0] first, then [10:8].
+// The DCS 0x51 parameters, big-endian 16-bit value (set_display_brightness_large): hi byte first.
 static inline void bl_brightness_bytes(uint32_t level, uint8_t out[3]) {
   out[0] = BL_DCS_BRIGHTNESS;
-  out[1] = (uint8_t)(level & 0xffu);
-  out[2] = (uint8_t)((level >> 8) & 0x7u);
+  out[1] = (uint8_t)((level >> 8) & 0xffu);
+  out[2] = (uint8_t)(level & 0xffu);
 }
 
-// A level the panel accepts: inside the normal (non-HBM) DBV range. Zero is the minimum, not display
-// off: the panel's power sequence (samsung,display_on_tx_cmds_revA) is more than a sleep-out.
+// A level the panel accepts: 0..462. Zero is a valid DCS 0x51 value (the init sequence writes it);
+// display on/off is 0x29/0x28, not a brightness level.
 static inline uint32_t bl_clamp_level(uint32_t level) {
   if (level > (uint32_t)BL_MAX_LEVEL) return BL_MAX_LEVEL;
   if (level < (uint32_t)BL_MIN_LEVEL) return BL_MIN_LEVEL;

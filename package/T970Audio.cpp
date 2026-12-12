@@ -835,6 +835,24 @@ uint32_t gStreamInFlight;
 int64_t gBaseLead;
 AmpCfg gCfg;
 
+// (hi,lo) / uint64_t by long division, bit by bit. The kernel is freestanding and links no compiler-rt,
+// so __uint128_t division would pull in ___udivti3, which does not exist here. Only shifts, compares and
+// subtracts on 64-bit limbs; the quotient is truncated to 64 bits, which the frame counts never exceed.
+uint64_t div128by64(uint64_t hi, uint64_t lo, uint64_t divisor) {
+    if (!divisor) return 0;
+    uint64_t rem = 0, q = 0;
+    unsigned remHi = 0;  // rem = remHi * 2^64 + rem; the invariant rem < divisor keeps remHi at 0 or 1
+    for (int i = 127; i >= 0; --i) {
+        const unsigned bit = i >= 64 ? (unsigned)((hi >> (i - 64)) & 1) : (unsigned)((lo >> i) & 1);
+        remHi = (unsigned)(rem >> 63);
+        rem = (rem << 1) | bit;
+        const bool ge = remHi || rem >= divisor;
+        q = (q << 1) | (ge ? 1 : 0);
+        if (ge) { rem -= divisor; remHi = 0; }  // 64-bit wrap gives the true low limb when remHi was set
+    }
+    return q;
+}
+
 bool setupShared() {
     const IOOptionBits shared = static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryKernelUserShared);
     gControlMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, 4096, 4096);
@@ -855,8 +873,11 @@ bool setupShared() {
     T970AudioControl *c = gCtl;
     c->rate = kRate; c->out_channels = kOutCh; c->in_channels = gRingIn ? T970_AUDIO_IN_CHANNELS : 0;
     c->period_frames = kOutFrames; c->ring_frames = kRingFrames; c->lead_frames = kLeadFrames;
-    // 128-bit: with the 19.2 MHz timer 1e9 * denom << 32 overflows 64 bits (sheng i535).
-    c->ticks_per_frame_q32 = (uint64_t)(((__uint128_t)1000000000ULL * tb.denom << 32) / ((uint64_t)kRate * tb.numer));
+    // With the 19.2 MHz timer 1e9 * denom << 32 overflows 64 bits (sheng i535), and the freestanding
+    // kernel has no ___udivti3 for __uint128_t division, so the numerator goes through div128by64.
+    // A = 1e9 * denom fits in 64 bits (denom is uint32_t); the numerator is A << 32 as a (hi,lo) pair.
+    { const uint64_t a = 1000000000ULL * tb.denom;
+      c->ticks_per_frame_q32 = div128by64(a >> 32, a << 32, (uint64_t)kRate * tb.numer); }
     c->out_anchor_host = mach_absolute_time();
     c->in_anchor_host = c->out_anchor_host;
     c->version = T970_AUDIO_VERSION;
@@ -865,7 +886,9 @@ bool setupShared() {
 }
 uint64_t framesNow() {
     const uint64_t now = mach_absolute_time(), anchor = gCtl->out_anchor_host;
-    return now > anchor ? (uint64_t)(((__uint128_t)(now - anchor) << 32) / gCtl->ticks_per_frame_q32) : 0;
+    if (now <= anchor) return 0;
+    const uint64_t delta = now - anchor;  // numerator is delta << 32 as a (hi,lo) pair
+    return div128by64(delta >> 32, delta << 32, gCtl->ticks_per_frame_q32);
 }
 void notePeak(int32_t v) {
     if (v < 0) v = -v;

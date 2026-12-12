@@ -1,0 +1,88 @@
+# Kernel configuration: CONFIG_XNU_<NAME> becomes XNU_<NAME> for the kernel build script.
+# y and n are 1 and 0, a quoted string or a number is passed through, {tree} is the build tree.
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+# SM8250 (kona) implements ARMv8.1 PAN: copyin/copyout must manage it at the exception entry
+# (same as UniXNU-alioth).
+CONFIG_XNU_NATIVE_PAN=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+# Without this, check_for_panic_log() maps the BCM2837 header's PLATFORM_PANIC_LOG_PADDR
+# 0x3c0fc000, unmapped device space on SM8250, and PE_create_console() hangs the boot CPU.
+# Measured here 2026-10-30: a stage-4 reset before PE_create_console fired, after it did not.
+# With the flag, native-dt-panic-region.patch reads /pram from the ADT; there is none, so the
+# function returns without mapping anything (same as UniXNU-alioth).
+CONFIG_XNU_DT_PANIC_REGION=y
+# CONFIG_XNU_NATIVE_UFS is not set
+# The A650 kernel GPU driver and its board probe (scripts/build-adreno650.py), as UniXNU-alioth.
+CONFIG_XNU_NATIVE_ADRENO=y
+CONFIG_XNU_NATIVE_ADRENO_ARCHIVE="{tree}/build/adreno740/libAdreno740.a"
+# On-screen boot stages, kernel log rows and panic text (UniXNU-alioth's package/BootProgress.c,
+# 520581af). The OS profile's zzz-boot-progress.patch calls into it under this switch, and
+# build-xnu-4k-baseline.sh builds and force-loads build/boot-progress/libBootProgress.a.
+# BootLog.c and BootReset.c inside it act only on log= / autoreset=, which this board
+# does not pass: nothing is written to UFS or IMEM.
+# build-xnu-4k-baseline.sh accepts it only together with NATIVE_UFS, OWNER_ROOT_AUDIT,
+# NATIVE_VIRTIO_BLOCK and SOURCE_CORECRYPTO14: it turns on with the storage components.
+CONFIG_XNU_BOOT_PROGRESS=y
+CONFIG_XNU_BUILD_ARCHIVES=y
+# BootProgressStubs.c and LinkStubs.c: zero definitions of the weak diagnostics BootProgress.c
+# references for components this board does not select yet.
+# libT970Wifi.a (scripts/build-t970-wifi.py): the Wi-Fi stack, force-loaded because only weak imports of T970WifiProbe.cpp refer
+# to it; its strong definitions take the place of BootProgressStubs.c's weak zero rows (native_wifi_text, nw_wifi_stats).
+# libQcomDwc3.a (scripts/build-qcom-dwc3.py): Apple's USB device stack on the DWC3 (t970-usb), force-loaded for the same reason.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/link-stubs/libLinkStubs.a -Wl,-force_load,{tree}/build/t970-wifi/libT970Wifi.a -Wl,-force_load,{tree}/build/qcom-dwc3/libQcomDwc3.a"
+# AMFI's ConfigurationSettings panics "AMFI: No PMGR?" without an ApplePMGR provider (measured
+# here 2026-10-31, panic screen). ShengPlatformPower (UniXNU-alioth/sheng package, MIT) publishes the
+# original PMGR nub with every power operation refused: no clock, rail or reset is touched.
+# sheng-platform-power.patch calls sheng_pmgr_run() from bsd_init; pmgr=2 selects publication.
+CONFIG_XNU_SHENG_PMGR=y
+# Storage and owner root (same chain as UniXNU-alioth): ShengUfs publishes the SHNGROOT OS and
+# SystemOS windows of sda39, VerifiedRoot authenticates every root read against the signed
+# policies, and the owner path mounts SystemOS over / and boots launchd from it.
+CONFIG_XNU_NATIVE_UFS=y
+CONFIG_XNU_VERIFIED_ROOT_PROBE=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_NATIVE_VIRTIO_BLOCK=y
+CONFIG_XNU_VERIFIED_ROOT_ARCHIVE="{tree}/build/verified-root-os-xnu-bundle/libVerifiedRootProbe.a"
+CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE="{tree}/build/virtio-mmio-block-verified-bundle/libVirtioMmioBlock.a"
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+# Data: not a RAM seed. patches/xnu/t970-ufs-data-mount.patch replaces the md0 branch with the
+# ShengUfs Data container lookup (volume 5915374F-7A58-4BD3-9C6F-0BD63348ACEA: rebuilt 2026-10-31 the
+# UniXNU way, the OS image's own private/var plus the skip-setup preferences, in
+# deploy/data-rebuild-20261031), so CONFIG_XNU_NATIVE_RAM_BLOCK stays off.
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+# The Data volume lives on UFS (t970-ufs-data), so the payload carries no RAM seed (local check in scripts/unixnu/payload.py).
+CONFIG_XNU_STORAGE_DATA_VOLUME=y
+# The GOP framebuffer path (GopFramebuffer + package/LegacyDisplayProbe.cpp): bsd_init.c calls
+# native_legacy_display_late_probe() on this switch and build-xnu-4k-baseline.sh force-loads
+# build/native-legacy-display/libNativeLegacyDisplay.late.a. Same as UniXNU-alioth.
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+
+# The QcomXnuUsbDebug CDC-ACM console (scripts/build-qcom-usb-debug.py, patches/xnu/t970-qcom-usb-debug-*.patch).
+CONFIG_XNU_QCOM_USB_DEBUG=y
+# Bootstrap defconfig: first prelinked kernel for gts7lwifi, so that
+# scripts/build-gop-legacy-display.py has a reference candidate. Same switch
+# set as gts7lwifi_defconfig with the archive-dependent components off:
+# legacy display (archive 19 needs the previous kernel), Adreno (archive 20
+# needs GpuFirmwareA650.c), QcomUsbDebug, and the whole archive list
+# (XNU_BUILD_ARCHIVES=n). The fragment order means these later lines override
+# the main defconfig in parse_config (dict assignment in file order).
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_QCOM_USB_DEBUG=n
+CONFIG_XNU_BUILD_ARCHIVES=n
+# Boot progress stays off in the bootstrap: build-xnu-4k-baseline.sh force-loads
+# libBootProgress.a under BOOT_PROGRESS=1, and BootLog.c's Wi-Fi weak imports
+# have no archive to resolve them (the Wi-Fi archive is archive 23, not built
+# here). The reference kernel does not need the on-screen log rows.
+CONFIG_XNU_BOOT_PROGRESS=n
+# Only the link-stubs archive: the Wi-Fi and DWC3 archives are not built in the
+# bootstrap (BUILD_ARCHIVES=n), but the stub definitions (weak failsafe, verified
+# root probe, ...) still have to reach the static link.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/link-stubs/libLinkStubs.a"

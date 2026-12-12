@@ -13,7 +13,7 @@ kind = "driver"
 local = "drivers/ShengUfs"
 
 # Touch to HID: UniXNU/ShengHidInput 5f3a37c (BSD-2-Clause-Patent), the IOHIDDevice publisher alioth also uses. The
-# board's own touch core (STM FTS on QUP SE5 I2C) fills the native_touch_* globals it reads.
+# board's own touch core (Novatek NT36523-TS on QUP SE5 I2C, package/Gts7NovatekTouch.cpp) fills the native_touch_* globals it reads.
 [[source]]
 name = "ShengHidInput"
 kind = "driver"

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// gts7xlwifi (Galaxy Tab S7+, SM8250) panel brightness through the DSI command FIFO.
+// gts7lwifi (SM-T870, NT36523 CSOT dual-DSI panel) brightness through the DSI command FIFO, plus
+// the panel bring-up the T970 S6TUUM3 never needed: lcd_vdd (TLMM gpio135) then lcd_buck (gpio93)
+// come up (both regulator-fixed, GPIO_ACTIVE_HIGH, 0016), reset (gpio82, ACTIVE_LOW) pulses, and
+// the 0015 init sequence replays over both links. All of that runs only when t970-bl=2 or 3
+// writes; mode 1 stays read-only and touches no GPIO.
 // Boot argument t970-bl=<n> (default 3, 0 off):
 //   1  read-only: map DSI0 and DSI1 and record their registers. No write of any kind.
-//   2  the visible test: maximum, minimum, then t970-bl-level=<10..2047> (default 1029), two seconds apart
-//   3  t970-bl-level, then the iOS brightness service (presented as AppleARMBacklight): iOS sets the level
-// t970-bl-dsi=<mask>: which controllers carry the commands, 1 DSI0, 2 DSI1, 3 both (default). The panel is
-// split over both links and Samsung's driver broadcasts every command (samsung,not-support-single-tx); this
-// driver sends the same packets on each selected link in turn instead of a hardware broadcast.
+//   2  panel bring-up, then the visible test: maximum, minimum, then t970-bl (default 231), 2 s apart
+//   3  panel bring-up, t970-bl-level, then the iOS brightness service (presented as AppleARMBacklight)
+// t970-bl-dsi=<mask>: which controllers carry the commands, 1 DSI0, 2 DSI1, 3 both (default). The
+// NT36523 panel is split over both links (mainline sends every DCS write with
+// mipi_dsi_dual_dcs_write_seq_multi); this driver sends the same packets on each selected link in
+// turn instead of a hardware broadcast.
 //
-// The panel and its commands are documented in BacklightCore.h (S6TUUM3_AMSA24VU01, DCS 0x68/0x51/0x53, DBV
-// 10..2047). The live FDT gives the two controllers: dsi-ctrl-0 reg 0xae94000, dsi-ctrl-1 reg 0xae96000, both
+// The panel and its commands are documented in BacklightCore.h (NT36523 CSOT, DCS 0x51 large
+// write, 0..462). The live FDT gives the two controllers: dsi-ctrl-0 reg 0xae94000, dsi-ctrl-1 reg 0xae96000, both
 // qcom,dsi-ctrl-hw-v2.4, so the TPG FIFO path of dsi_ctrl_hw_cmn_kickoff_fifo_command applies unchanged from the
 // alioth version of this file (same SoC, same controller): no DMA buffer and no display SMMU mapping.
 // The panel is dsi_cmd_mode, so the transfer is not scheduled for a front-porch line; the software trigger
@@ -31,6 +36,7 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "BacklightCore.h"
+#include "Gts7Nt36523PanelData.h"
 
 // BootLog.c already composes two rows from these, in sheng's wording. On this board the same
 // slots carry the DSI controllers, documented here so the row can be read (the start values are DSI0's):
@@ -137,17 +143,13 @@ int longWrite(const uint8_t *bytes, unsigned count) {
     return rc;
 }
 
-// Sets the panel's brightness (a DBV) with Samsung's normal-level sequence (BacklightCore.h). Any level
-// outside 10..2047 is clamped: 0 is the minimum, not display off.
+// Sets the panel's brightness: one DCS 0x51 large write (big-endian, 0..462) on both links, as
+// mainline's nt36523_bl_update_status does. Any level outside is clamped.
 int writeBrightness(uint32_t level) {
     level = bl_clamp_level(level);
-    static const uint8_t gamma[] = {0x68, 0x19, 0x20, 0x00, 0x14};
-    static const uint8_t control[] = {BL_DCS_CONTROL, 0x20};
     uint8_t dbv[3];
     bl_brightness_bytes(level, dbv);
-    int rc = longWrite(gamma, sizeof gamma);
-    rc |= longWrite(dbv, sizeof dbv);
-    rc |= longWrite(control, sizeof control);
+    int rc = longWrite(dbv, sizeof dbv);
     if (!rc) native_backlight_stats[2] = (int32_t)level;
     return rc;
 }
@@ -174,6 +176,64 @@ int writeBrightness(uint32_t level) {
     const uint32_t word = __builtin_bswap32(rd(kRdbkData0));
     (void)kDcsDisplayOn; (void)kDcsDisplayOff; (void)kDcsSleepOut; (void)kDcsSleepIn;
     return (int32_t)bl_decode_brightness(word);
+}
+
+// ---- NT36523 panel bring-up (0016 DTS): lcd_vdd gpio135, lcd_buck gpio93 (vin=lcd_vdd), reset gpio82 ACTIVE_LOW ----
+// TLMM register layout as T970FtsTouch.cpp uses it: pin at 0x0f900000 + pin*0x1000, IO_IN_OUT at +4.
+IOMemoryMap *gTlmmMap;
+volatile uint32_t *gTlmm;
+constexpr unsigned kPinLcdVdd = 135, kPinLcdBuck = 93, kPinReset = 82;
+constexpr uint32_t kTlmmCtlOe = 1u << 9, kTlmmIoOut = 1u << 1, kTlmmCtlFuncMask = 0x3cu;
+uint32_t tlmmRd(unsigned pin, unsigned off) {return gTlmm[(pin * 0x1000 + off) / 4];}
+void tlmmWr(unsigned pin, unsigned off, uint32_t v) {
+    gTlmm[(pin * 0x1000 + off) / 4] = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void pinOutput(unsigned pin, bool high) {
+    uint32_t io = tlmmRd(pin, 4);
+    io = high ? (io | kTlmmIoOut) : (io & ~kTlmmIoOut);
+    tlmmWr(pin, 4, io);
+    tlmmWr(pin, 0, (tlmmRd(pin, 0) & ~kTlmmCtlFuncMask) | kTlmmCtlOe);  // function 0 = GPIO
+}
+// AUDIT-TODO (device): drive-strength/pull for 93/135/82 are not in this probe; mainline pinctrl
+// sets them from the DTS. Verify on device before trusting levels at the pad.
+bool panelPowerOn() {
+    IODeviceMemory *memory = IODeviceMemory::withRange(0x0f900000, 0x40000);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (memory) memory->release();
+    if (!map) return false;
+    gTlmmMap = map;
+    gTlmm = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    pinOutput(kPinLcdVdd, true);    // lcd_vdd enable (regulator-fixed, ACTIVE_HIGH)
+    IOSleep(2);
+    pinOutput(kPinLcdBuck, true);   // lcd_buck enable; its vin is lcd_vdd, so vdd first
+    IOSleep(2);
+    pinOutput(kPinReset, false);    // reset assert (ACTIVE_LOW)
+    IOSleep(10);
+    pinOutput(kPinReset, true);     // reset deassert
+    IOSleep(120);                   // panel ready window before the first DCS write (0015)
+    return true;
+}
+// Replays the 0015 init sequence on both links. A write is short when it has no parameter
+// (0x29 display-on at the end) and a long write otherwise; the 0xFF/0xFF entry is the 120 ms sleep.
+int replayInitSequence() {
+    int rc = 0;
+    for (unsigned i = 0; i < kGts7Nt36523InitSequenceCount; ++i) {
+        const Gts7Nt36523Write &w = kGts7Nt36523InitSequence[i];
+        if (w.length == 0xFF) {IOSleep(w.bytes[1]); continue;}
+        if (w.length == 1) {
+            const uint32_t words[1] = {bl_short_write(w.bytes[0])};
+            for (unsigned link = 0; link < 2; ++link) {
+                if (!(gLinks & gUsable & (1u << link)) || !gCtrl[link]) continue;
+                gDsi = gCtrl[link];
+                rc |= sendPacket(words, 1, false);
+            }
+        } else {
+            rc |= longWrite(w.bytes, w.length);
+        }
+    }
+    gDsi = gCtrl[0];
+    return rc;
 }
 
 // Reads only: what the boot loader left the controller in. Called from the read-only mode.
@@ -333,10 +393,14 @@ void panelThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "t970-bl");
     // Mode 1 is read-only: snapshot is the whole job, and the thread returns without writing.
     if (gMode == 1) return;
-    // Which links take a packet: the first of Samsung's three normal-level writes, sent alone on each link. v84 saw every
-    // packet on one link time out (6 of 12). native_backlight_request[4] = usable mask, [5] = links tried.
+    // NT36523 bring-up: supplies up, reset pulse, init sequence. stats[0] 20/21/22 mark the steps;
+    // a failed supply enable still tries the sequence (the bootloader may have left them on).
+    native_backlight_stats[0] = 20;
+    if (!panelPowerOn()) native_backlight_stats[9] = -21;
+    // Which links take a packet: one real init write sent alone on each link, so a dead link is
+    // known before the rest of the sequence. native_backlight_request[4] = usable mask, [5] = links tried.
     IOLockLock(gLock);
-    static const uint8_t probe[] = {0x68, 0x19, 0x20, 0x00, 0x14};
+    static const uint8_t probe[] = {0xff, 0x10};
     uint32_t words[BL_MAX_PACKET_WORDS];
     const unsigned n = bl_pack_long_write(probe, sizeof probe, words, BL_MAX_PACKET_WORDS);
     for (unsigned link = 0; link < 2; ++link) {
@@ -349,7 +413,10 @@ void panelThread(void *, wait_result_t) {
     native_backlight_request[4] = (int32_t)gUsable;
     IOLockUnlock(gLock);
     if (!gUsable) {fail(7, -5); return;}
-    // The starting level (t970-bl-level, default 1029). Mode 2 adds the visible test before it: maximum, then minimum, 2 s each
+    native_backlight_stats[0] = 21;
+    if (replayInitSequence()) native_backlight_stats[9] = -22;
+    native_backlight_stats[0] = 22;
+    // The starting level (t970-bl-level, default 231). Mode 2 adds the visible test before it: maximum, then minimum, 2 s each
     // (v84-v86 showed both on the panel). stats[0] 11..13 mark the steps.
     if (gMode == 2) {
         native_backlight_stats[0] = 11;
@@ -389,7 +456,7 @@ extern "C" void alioth_backlight_probe(void) {
     unsigned mode = 3;
     PE_parse_boot_argn("t970-bl", &mode, sizeof mode);
     if (!mode || mode > 3 || native_backlight_stats[0]) return;
-    PE_parse_boot_argn("t970-bl-level", &gLevel, sizeof gLevel);
+    PE_parse_boot_argn("t970-bl-level", &gLevel, sizeof gLevel);  // default 231 (gLevel init)
     gLevel = bl_clamp_level(gLevel);
     PE_parse_boot_argn("t970-bl-dsi", &gLinks, sizeof gLinks);
     if (!(gLinks & 3)) gLinks = 3;

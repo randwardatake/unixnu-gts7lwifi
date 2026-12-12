@@ -15,6 +15,14 @@
 extern unsigned long long native_legacy_surface_stride_raw(void *);
 extern unsigned long long native_legacy_surface_allocation(void *);
 extern unsigned long long native_legacy_surface_height(void *);
+#if !defined(XNU_NATIVE_LEGACY_DISPLAY) || !XNU_NATIVE_LEGACY_DISPLAY
+/* With the display off (a bootstrap build), libNativeLegacyDisplay does not define the three
+ * getters above, but this file still calls them. Weak zero definitions let the static link resolve;
+ * the real getters win whenever the display archive is linked. */
+__attribute__((weak)) unsigned long long native_legacy_surface_stride_raw(void *surface) { (void)surface; return 0; }
+__attribute__((weak)) unsigned long long native_legacy_surface_allocation(void *surface) { (void)surface; return 0; }
+__attribute__((weak)) unsigned long long native_legacy_surface_height(void *surface) { (void)surface; return 0; }
+#endif
 unsigned long long native_legacy_surface_stride(void *surface);
 unsigned long long native_legacy_surface_stride(void *surface) {
     unsigned long long stride = native_legacy_surface_stride_raw(surface);
@@ -125,6 +133,15 @@ T970_WEAK _Bool t970_touch_probe_start(void) { return 0; }
 T970_WEAK const uint8_t t970_gpu_addon_data[8];
 T970_WEAK const uint64_t t970_gpu_addon_size = 0;
 
+// t970-shutdown-failsafe.patch calls this weak_import from reboot_kernel unconditionally (no
+// XNU_SHENG_PMGR guard), but the only strong definition lives in ShengPlatformPower.cpp, whose
+// archive carries it only once the bridge is linked — on the first pass (no reference kernel yet)
+// libShengPlatformPower.a is just the no-op sheng_pmgr_run stub, so a static link still has no
+// definition and ld64 refuses the weak_import. Weak here, so the real bridge definition wins
+// once it is built; no-op until then, same as the other hooks above.
+T970_WEAK void t970_shutdown_failsafe(int howto);
+T970_WEAK void t970_shutdown_failsafe(int howto) { (void)howto; }
+
 // The per-process-VM GPU driver (FFT-infra/Adreno650 a6xx-on-7fa13d4) weak-imports a board GPU level table for its job records and an
 // XNU helper that names a physical page's user mappings for its release diagnostics; the static link still needs both names.
 // BootLog's [gpu badpa] row read the previous driver's DRAM guard. Weak, so a real definition wins.
@@ -139,3 +156,17 @@ __attribute__((weak)) unsigned int native_pmap_user_mappings(unsigned int page, 
 	return 0;
 }
 __attribute__((weak)) volatile uint32_t native_adreno_bad_physical[4];
+
+// The QcaBluetooth component is not selected here, so package/T970Bluetooth.cpp is not compiled, but
+// BootLog.c imports t970_bt_text/t970_bt_sk as weak_import and LegacyDisplayProbe.cpp weak-imports
+// t970_bluetooth_start and tests &t970_bluetooth_start before calling it. A static kernel link still
+// needs definitions. Zero-valued and no-op here: BootLog's [t970 bt] rows stay empty and the probe
+// declines, which is the correct answer until the BT component is selected (the strong definitions
+// in T970Bluetooth.cpp then win). t970_bt_text_length is not imported anywhere outside that file.
+T970_WEAK volatile int32_t t970_bt[32];
+T970_WEAK volatile uint32_t t970_bt_cp[3];
+T970_WEAK volatile uint32_t t970_bt_sk[8];
+T970_WEAK volatile uint32_t t970_bt_hci[26];
+T970_WEAK char t970_bt_text[1024];
+T970_WEAK void t970_bluetooth_start(void);
+T970_WEAK void t970_bluetooth_start(void) {}

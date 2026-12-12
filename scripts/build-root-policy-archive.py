@@ -32,7 +32,7 @@ def compile_c(record, source, destination, include, log):
 
         index += 1
 
-    command.extend(["-I", str(include), "-Werror", "-Wno-missing-include-dirs"])
+    command.extend(["-I", str(include), "-Werror", "-Wno-unsafe-buffer-usage", "-Wno-shadow-header", "-Wno-missing-include-dirs"])
     log.with_suffix(".command.json").write_text(json.dumps(command, indent=2) + "\n")
     with log.open("w") as stream:
         subprocess.run(command, cwd=record["directory"], stdout=stream,

@@ -3,18 +3,27 @@ schema_version = 2
 [board]
 # Real board values are in place (2026-10-30); drivers move per MIGRATION.md.
 example = false
-name = "gts7xlwifi"
+name = "gts7lwifi"
 soc = "SM8250"
 soc_source = "sm8250"
 os_profile = "ipados-17.7.11-21H461"
-description = "Samsung Galaxy Tab S7+ Wi-Fi (SM-T970, gts7xlwifi): iPadOS desktop, 8 cores, 6.7 GB RAM, GPU, touch, S Pen (Apple Pencil), Wi-Fi, Bluetooth, audio + mic, USB (Finder), battery"
-kit = "gts7xlwifi"
+description = "Samsung Galaxy Tab S7 Wi-Fi (SM-T870, gts7lwifi): iPadOS 17.7.11 port skeleton based on UniXNU-gts7xlwifi (SM-T970); T970 drivers/package reused, panel/touch/board values adapted for T870"
+kit = "gts7lwifi"
+
+
+[userdata]
+# T870 GPT (4096-byte blocks): userdata shrunk, ESP+windows+winre carved at the end.
+# userdata 3166720..22567930 (74.01 GiB), ESP 22567931..22699002 (512 MiB),
+# windows 22699003..31087610 (32 GiB, SHNGROOT+Data), winre 31087611..31218682 (512 MiB).
+first_lba = 22699003
+last_lba = 31087610
+lba_bytes = 4096
 
 [components]
 include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "VirtioMmioBlock", "GopFramebuffer", "AppleKeyStoreState", "ShengHidInput", "XnuPrelink", "DarwinBoot"]
 
 [kernel]
-defconfig = "gts7xlwifi_defconfig"
+defconfig = "gts7lwifi_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "device:patches/xnu/before-os.series", "os:patches/xnu/series", "device:patches/xnu/series"]
 # The default archive list of the first build (kernel-build.log) plus the boot diagnostic.
@@ -51,7 +60,7 @@ archives = [
   # The CDC-ACM debug console over the DWC3 the bootloader leaves in DEVICE mode (drivers/QcomXnuUsbDebug).
   "build-qcom-usb-debug.py",
   # Apple's own USB device stack on the DWC3 (drivers/QcomDwc3 SM8250 port + package/T970UsbProbe.cpp, t970-usb=<bits>), bound to
-  # the prelinked original AppleUSBXDCI; force-loaded by configs/gts7xlwifi_defconfig. Nothing in it runs without the boot argument.
+  # the prelinked original AppleUSBXDCI; force-loaded by configs/gts7lwifi_defconfig. Nothing in it runs without the boot argument.
   "build-qcom-dwc3.py",
   # Wi-Fi stage 6 (t970-wifi=6): Linux v7.0.14 ath11k (QCA6390 hw2.0) with mac80211/cfg80211, MHI, QMI and QRTR on the UniXNU
   # Ath12kWifi module, plus package/T970WifiStack.cpp and T970WifiNet.cpp, into build/t970-wifi/libT970Wifi.a; force-loaded by
@@ -69,7 +78,7 @@ archives = [
 roots = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver", "com.apple.driver.AppleUSBXDCI", "com.apple.driver.AppleUSBDeviceMux"]
 
 [device_tree]
-source = "device:dts/gts7xlwifi.dts"
+source = "device:dts/gts7lwifi.dts"
 include_dirs = ["soc:dts"]
 
 [ipsw]
@@ -93,17 +102,20 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 "DeviceTree.j120ap.im4p" = "3f612f64819fbf6a8aacc03fabeda08ba897c4bf5385df995c59815c0c80c8f0"
 
 [firmware]
-# The tablet's existing UEFI: Renegade edk2 platform built by ../firmware-t970/tools/build-ipados.sh
-# (GCC5, not Mu-Silicium CLANGPDB). Its FD is wrapped by tools/wrap-raw.py into the raw image the
-# outer Android selector jumps to; that wrapping and the selector stay outside this build.
-config = "gts7xlwifi-upstream"
-dsc = "Platform/Samsung/sm8250/gts7xlwifi-upstream.dsc"
-fd = "Build/Gts7xlwifiUpstream/{target}_GCC5/FV/GTS7XLWIFI_UPSTREAM.fd"
-packages = ["{uefi}", "{uefi}/Common/edk2-platforms", "{uefi}/GPLDrivers", "{uefi}/GPLDrivers/Library/SimpleInit", "{uefi}/LocalPackages", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}"]
+# Mu-Silicium/CLANGPDB firmware (docs/porting/uefi-firmware.md): the gts7lwifiPkg
+# platform in the Mu-Silicium checkout at /home/randward/gts7lwifi-work/mu-silicium,
+# adapted from pipaPkg (SM8250). The old Renegade GCC5 schema (../firmware-t970,
+# Platform/Samsung/sm8250/gts7lwifi-upstream.dsc) matched neither this driver nor
+# any checkout present on the host, so it is replaced by the Mu-Silicium layout.
+config = "gts7lwifi"
+dsc = "Platforms/Samsung/gts7lwifiPkg/gts7lwifi.dsc"
+fd = "Build/gts7lwifiPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+packages = ["{uefi}", "{uefi}/Platforms/Samsung", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Platforms/Samsung", "{uefi}/Silicium-ACPI/Silicon/Qualcomm", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}"]
+submodules = ["Binaries", "Common/Mu", "Common/Mu_OEM_Sample", "Mu_Basecore", "Silicium-ACPI", "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
 
 [firmware.defines]
 # The exact defines of the deployed build (tools/build-ipados.sh).
-FIRMWARE_VER = "SM-T970-UNIXNU-EXPERIMENTAL"
+FIRMWARE_VER = "SM-T870-UNIXNU-EXPERIMENTAL"
 MEMORY_ENABLE = "1"
 ACPI_PSCI_SMC_ENABLE = "1"
 VENDOR_CHAIN_ENABLE = "1"
@@ -113,6 +125,16 @@ SMBIOS_FORMFACTOR_ENABLE = "1"
 LOW_FD_MMU_HELPER_ENABLE = "1"
 TOUCH_FULL_INPUT_ENABLE = "0"
 POWER_OBSERVE_ENABLE = "0"
+ENABLE_SECUREBOOT = "0"
+
+[bootimg]
+# The stock ABL boot partition (sda22) is 68 MiB; the payload FAT is 512 MiB raw
+# and must travel as uefi-chunks (UNXNFAT1) inside the image. max_image_bytes
+# enforces the partition size at pack time.
+max_image_bytes = 71303168
+
+[bootimg.image]
+ramdisk_compression = "uefi-chunks"
 
 [payload]
 # Files go to the existing ESP (sda37, 536870912 bytes), not a new FAT; the
@@ -120,8 +142,10 @@ POWER_OBSERVE_ENABLE = "0"
 size_mib = 512
 loader = "firmware"
 title = "UniXNU"
-# Full span from 0x80000000 to the end of the last bank (0x280000000).
-dram_size = "0x200000000"
+# Full span from 0x80000000 to the end of the last bank (0x200000000).
+# T870 is 8 GiB: 0x80000000+0x3cc00000 and 0xc0000000+0x140000000 in the
+# mainline DTS (0002); span size 0x180000000 (T970 was 10 GiB/0x200000000).
+dram_size = "0x180000000"
 # Eight cores with the SM8250 IPI routing UniXNU-alioth/sheng qualified: ArmCpu issues PSCI
 # CPU_ON only with smp; SGIs do not reach these cores, so IPIs are SPIs and each core
 # signals itself once. armcpu-diagnostics reports each SMP step on the console.
@@ -156,7 +180,7 @@ kernel_args = ["kt_fixed_zones=120", "smp=1",
   "t970-ufs-data=1", "ufsrw=1",
   # The kernel manages DRAM from the owned window up to here (patches/xnu/t970-dram-extend.patch):
   # 768 MiB left ~1 MiB free once launchd ran and jetsam kept killing daemons (v14, 2026-10-31).
-  "t970-dram-end=0x280000000",
+  "t970-dram-end=0x200000000",
   # Display, as UniXNU-alioth: load the original mobile graphics family and drive the prelinked
   # IOMobileFramebufferLegacy from the GOP framebuffer (offline-component-load-probes.patch).
   # offline-legacy-pm: backboardd only presents after it turns display power on (sirius). Its PM registration in
@@ -177,7 +201,8 @@ kernel_args = ["kt_fixed_zones=120", "smp=1",
   # Speed without a GPU: vote the highest non-turbo level in all three EPSS domains (package/CpuFreqProbe.cpp; the live
   # FDT has qcom,cpufreq-hw-epss at 0x18591000/2000/3000 like alioth), and write-combine the GOP scanout.
   "cpufreq=3", "cpufreq-cap=2000", "qcom-usb-debug=1", "qcom-usb-ctl=1", "t970-fb-wc=1", "t970-fb-src-wb=1",
-  # Touch: package/T970FtsTouch.cpp (STM fts1ba90a, GPIO I2C on GPIO 12/13, RPMh L13/L14) feeding ShengHidInput.
+  # Touch: package/Gts7NovatekTouch.cpp (Novatek NT36523-TS, GPIO I2C addr 0x01 on GPIO 12/13, attention
+  # GPIO 15, no RPMh rail vote: powered as the bootloader left it) feeding ShengHidInput.
   # t970-touch-xform: 1 swap axes (default), 2 mirror x, 4 mirror y.
   "pipa-gpu=12", "pipa-turnip-debug=noubwc,nocb", "gpu-addon=1", "fb-gpu=1", "native-touch=1", "touch-hid=1", "t970-touch-xform=5",
   # next2: direct scanout (the display fetches the compositor's surface: NativeUfs DpuWindow.h + NativeLegacyDisplay's T970 pipe
@@ -186,7 +211,7 @@ kernel_args = ["kt_fixed_zones=120", "smp=1",
   # Room: keepsyms, pipa-gpu-pool (BOs are pageable system memory now, the pool default is 0), offline-legacy-verdict (an early
   # bring-up panic) and staged-apps=1 (the copy finished in v91; t970-migrate-once.patch installs them) left the line.
   "dpu-scanout=2", "wallpaper-freeze=1"]
-# Brightness (package/BacklightProbe.cpp, the S6TUUM3 panel over DSI0 and DSI1) is on without an argument: the command line
+# Brightness (package/BacklightProbe.cpp, the Novatek NT36523 panel over DSI0 and DSI1, DCS 0x51 0..462) is on without an argument: the command line
 # is at its 1000-byte limit. t970-bl=0 turns it off.
 # Text fixups (kernel native-text-fixup.patch, applied to a signed page before it first runs, re-applied on page-in): this array
 # replaces the OS profile's, so its four come first. Then the 21H461 display format policy of UniXNU-sm-t733 (RigoLigo, SM-T733 / A642L,
@@ -213,7 +238,7 @@ text_fixups = [
 [payload.adt]
 # /chosen/chip-id is the Qualcomm SoC ID: live FDT qcom,msm-id <356 0x20001>, 356 = 0x164.
 chip_id = "0x164"
-# 768 MiB. The tablet's UEFI (firmware-t970 Upstream/gts7xlwifi/Memory/PlatformMemoryMap.c,
+# 768 MiB. The tablet's UEFI (firmware-t970 Upstream/gts7lwifi/Memory/PlatformMemoryMap.c, T870 values still to be replaced from a live FDT capture,
 # MEMORY_ENABLE=1) exposes only two conventional runs: DXE Heap 0xC0000000+0xDFC0000 and
 # "High RAM UNVALIDATED" 0x200000000+0x40000000; the rest of DRAM is reserved. DarwinBoot's
 # window must fit in the 1 GiB run next to the firmware's own allocations there: 4 GiB and

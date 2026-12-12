@@ -20,7 +20,7 @@ out.mkdir(parents=True, exist_ok=True)
 # The driver checkout is an input for the same reason as the kits: Adreno650 is not a
 # component in UniXNU's catalogue, so the tree has no drivers/Adreno650 unless this names it.
 # gts7xlwifi: the driver and the kits are vendored in this device repository; the tree links its package as kits/gts7xlwifi.
-DEVICE = Path(os.path.realpath(ROOT / 'kits/gts7xlwifi')).parent
+DEVICE = Path(os.path.realpath(ROOT / 'kits/gts7lwifi')).parent
 driver = Path(os.environ.get('ADRENO650_DRIVER', str(DEVICE / 'drivers/Adreno650')))
 # The three upstream kits this recipe compiles are not copied into the generated tree unless a
 # selected component asks for them, so the directory is an input rather than an assumption:
