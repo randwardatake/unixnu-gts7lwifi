@@ -24,10 +24,13 @@ Honest state, no claims beyond what I have seen on the panel:
   check). The patch is a single `cbz` in the vendor binary; after it the
   tablet boots into the UEFI selection screen with a UniXNU entry
   instead of dying in DXE.
-- **The iPadOS payload is on the ESP.** My ESP partition carries the
-  kernelcache, trustcache and ADT from my own build. Selecting UniXNU
-  and reaching a working iPadOS desktop on this board is the next thing
-  I am testing — I do not claim it yet.
+- **DarwinBoot hands off to the kernel.** With the iPadOS payload on
+  my ESP, selecting UniXNU reaches `Exiting boot services` in
+  DarwinBoot: the loader validates its inputs (kernel at
+  `0xC007C000`, args window `0x28000000` bytes at `0xCA070000`, video
+  `0x9C000000` 1600×2560) and branches to the kernel entry. Crossing
+  into a working iPadOS desktop on this board is the next thing I am
+  testing — I do not claim it yet.
 - **Build and flash record:** I keep it in [`docs/STATUS.md`](docs/STATUS.md)
   — image hashes, the decisions behind the firmware layout, and every
   boot result I have observed, in order.
