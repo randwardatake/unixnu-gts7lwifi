@@ -14,7 +14,7 @@ carries over; the board-specific parts — Novatek touch, NT36523 panel,
 the portrait framebuffer, the DRAM window — are mine to verify on
 hardware, one boot at a time.
 
-## Where I am (2026-12-12)
+## Where I am (2026-12-14)
 
 Honest state, no claims beyond what I have seen on the panel:
 
@@ -28,12 +28,26 @@ Honest state, no claims beyond what I have seen on the panel:
   my ESP, selecting UniXNU reaches `Exiting boot services` in
   DarwinBoot: the loader validates its inputs (kernel at
   `0xC007C000`, args window `0x28000000` bytes at `0xCA070000`, video
-  `0x9C000000` 1600×2560) and branches to the kernel entry. Crossing
-  into a working iPadOS desktop on this board is the next thing I am
-  testing — I do not claim it yet.
+  `0x9C000000` 1600×2560) and branches to the kernel entry.
+- **launchd reaches LIVE.** tzinit, usermanagerd, cryptexd and keybagd
+  all came up clean once the sealed Data image carried the directory
+  skeleton they need (`/var/keybags/`, `/var/run/`, the tzfix10–13
+  lineage in [`docs/STATUS.md`](docs/STATUS.md)). SpringBoard starts
+  and parks; the panel shows the LIVE boot-progress text.
+- **One daemon still loops.** `containermanagerd` (user + system)
+  faults at pref `0x187ec227c` in a CFRunLoopSource validator that
+  dereferences `[obj+0x10]` without a NULL check. The chained-fixup
+  slot and its descriptor are healthy at crash time (Probe-2/Probe-3
+  evidence), so the failure is inside the CF init gates; my
+  hardware-breakpoint probe never fired, and a Probe-4 redesign is
+  being worked out. `backboardd` never starts while this loops. I do
+  not claim an iPadOS desktop yet.
 - **Build and flash record:** I keep it in [`docs/STATUS.md`](docs/STATUS.md)
   — image hashes, the decisions behind the firmware layout, and every
   boot result I have observed, in order.
+- **Session handoff:** [`HANDOFF.md`](HANDOFF.md) — the current state of
+  the port, the exact next steps, and the working-repo inventory, written
+  for picking this up in a fresh session.
 
 ## What is in this repository
 

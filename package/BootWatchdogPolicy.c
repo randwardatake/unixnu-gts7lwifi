@@ -145,6 +145,14 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  }
  for(const char *c=jobs;*c;) {if((error=append_job(&c)))return error;}
  strlcat(policy,policy_tail,sizeof(policy));
+ // A fresh or reset Data is a bare APFS volume with no db/ directory at all, so the single-level
+ // mkdir below used to fail ENOENT and pid 1 panicked. Create the parents first; EEXIST is fine
+ // on a seeded Data too.
+ const char *parent="/private/var/db";
+ if((error=copyout(parent,scratch,strlen(parent)+1)))goto done;
+ { struct mkdir_args md={.path=scratch,.mode=0755};
+   error=mkdir(p,&md,&result);
+   if(error && error!=EEXIST)goto done; }
  const char *directory="/private/var/db/com.apple.xpc.launchd";
  const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";
  if((error=copyout(directory,scratch,strlen(directory)+1)))goto done;

@@ -154,6 +154,14 @@ I ran three parallel audits: ELR/FAR static mapping , SimpleFb/GraphicsConsole N
 - RESULT: device booted into stock Recovery (uptime 17s, no Data abort screen). ===>> PIL null-deref FIXED. BUT UniXNU kernel did not take over: device fell back to stock Recovery partition. ESP (sda36, FAT32 label UNIXNU, via raw dd in Recovery since kernel vfat mount of ESP returned I/O error) contains user-installed iPadOS payloads from prior session: EFI/UNIXNU/PAYLOADS/KERNEL~1MAC (127340544B, Mach-O 64 magic cffaedfe = real iPadOS kernelcache), KERNEL~1TRU (kernel~1adt/trustcache+adt ~61KB/16KB), UNIXNU~1TOM (atom/stub 1200B). So ESP side is populated; boot fallback is a boot-order/ABL-validation issue (likely stock ABL rejects unsigned shim/boot image -> recovery, or boot_reason), NOT a PIL problem anymore.
 - Next steps: (1) check with user whether they want ESP payload validation or boot-from-ESP path tested; (2) investigate ABL boot rejection (misc/bootreason, why recovery chosen over boot partition); (3) macOS-kernelcache-in-ESP is user data — never wipe sda36 without explicit ask.
 
+### Round 15 — sda37 window corruption repaired (2026-12-12 23:04)
+
+I verified both root-policy windows on the live device against the `VROOT01` manifests (544 B header, 32 B SHA-256 per 4 KiB block). Image-side hashes were correct; two contiguous ranges on `sda37` were corrupt while their neighbours were intact: SystemOS blocks 238993–239501 (509 blocks, device offset 7058558976) and OS blocks 573533–608324 (34792 blocks, device offset 2350239744). The OS last-block flag was a verification artefact: the manifest hashes only the final 1536 bytes (`image_bytes % 4096 == 1536`), and the device block matches the zero-padded raw tail. The launchd failure (`shared_region failed`, `libSystem ... not loaded`, `apfs_vnop_read ... disk2s1 retval 13`) is explained by the SystemOS range: `NativeUfs` per-block verification returns `kIOReturnNotPrivileged` on a hash mismatch, so dyld could not read its libraries. Signature search showed the source images healthy (`userdata-root.img` holds the expected raw blocks at the right offsets; the corrupt device signatures are absent), so the damage happened during the device write.
+
+I repaired only those two ranges in Recovery (user-approved, no reboot): extracted from `rootpol-stage/systemos.raw`/`os.raw`, `adb push` to `/tmp`, local `dd` on the device to `seek=1723281` (SYS) and `seek=573789` (OS), `sync`. Live range hashes now match the raw sources exactly (SYS `a08769c9…`, OS `cf4965f0…`). A full-window live re-verification against both manifests is running to confirm zero bad ranges before the next boot test.
+
+Trap recorded: `adb exec-out` stdin hangs in this Recovery (even `cat` blocks on the tty; the device `dd` sits in `n_tty_read`). `adb push` + on-device `dd` is the reliable write path; stream stdin is not.
+
 ### Repo hygiene pass (2026-12-12 19:10)
 
 I removed every `AGENTS.md` agent-instruction file from this tree (root plus the per-driver/per-kit copies) — agent prompts do not belong in a public source repository, and nothing here needs them: the README and this file carry the instructions a human needs. I rewrote `README.md` in the first person for this tablet (it still described the S7+ reference board). I stripped host-local paths and internal audit labels out of this file; the technical record is unchanged. Both companion repositories (`unixnu-gts7lwifi` here, `mu-silicium-gts7lwifi` for the firmware) are published public under `randwardatake`.
@@ -163,3 +171,50 @@ I removed every `AGENTS.md` agent-instruction file from this tree (root plus the
 I selected UniXNU in the UEFI boot menu. The panel shows DarwinBoot completing its handoff over the still-visible UEFI menu: its quiet `DARWINBOOT: inputs validated; exiting boot services` prints appear mid-panel, and the large-type handoff block reads `kernel va 0xFFFFFFFF00427C000 pa 0x0C007C000`, `entry pa 0xC785D488`, `args pa 0xCA070000 window 0x28000000 bytes`, `video base 0x9C000000 1600x2560 row 6400 bytes 32 bpp`, entry words `1400011E 00000000 00000000 00000000`, `CurrentEL 1 SCTLR_EL1 0xC0180D TCR_EL1 0x280803518`, `ID_AA64MMFR0_EL1 0x101122 (PARange 2, 4 KiB granule supported)`, `ID_AA64PFR0_EL1 0x11112222`, ending in `Exiting boot services. A green square in the bottom-right corner marks the loader handoff before the kernel branch.` That text is the `DEBUG(DEBUG_ERROR)` block in `DarwinBoot.c` printed just before `ExitBootServices`, and the green square is painted by `DarwinEnter` in `Entry.S` — so the loader validated its inputs, exited boot services, and branched to the kernel entry. The board note in `board.toml` about an earlier build stopping after "exiting boot services" with nothing drawn no longer describes this boot: this time the handoff block drew, and the visible colour bars plus `-DT_EXIT` at the top are the next thing to identify (kernel-side or firmware-side residue).
 
 What I do **not** claim yet: an iPadOS desktop. The photo proves the handoff, not kernel progress past the branch. Next discriminator is a photo focused on the small kernel-side text under the menu ("inputs validated; exiting boot services" region, `darwinboot` at `0xC007C000`) plus a wait-and-observe pass — if the kernel draws, I will see its boot lines; if the panel freezes on the handoff, the failure is inside the kernel's first instructions (entry PA `0xC785D488`, window `0x28000000` at `0xC007C000`) and I will bisect from there.
+
+### Round 16 — launchd reaches LIVE; three daemons fixed, one remains (2026-12-13)
+
+- tzfix8 fixed tzinit (zoneinfo overlay into Data); launchd then reached the LIVE boot-progress panel. Three daemons looped on missing Data paths, each fixed by adding the missing directory to the sealed Data image: `usermanagerd` needed `/var/keybags/` (tzfix10), `cryptexd` needed `/var/run/` (tzfix11/12 skeleton: `tmp 1777`, `vm/`, `protected/`, `log/`, `hardware/`, `preferences/`, `empty/`), `containermanagerd` was seeded with MCM migration markers (tzfix13) — that last seed did **not** stop its loop.
+- After tzfix13 the remaining crash is `containermanagerd` (user + system) at pref `0x187ec227c` (`ldar x8,[x8]`, FAR=8): a CFRunLoopSource object whose validator dereferences `[obj+0x10]` (NULL) without checking. Cryptexd, usermanagerd, keybagd and tzinit are clean; SpringBoard starts and parks; `backboardd` never starts. The failure is inside the CF init gates (E1 `0x187f4d6c8` / E2 `0x187f4d824`), not at allocation: Probe-2 read the chained-fixup slot `[slide+0x1e66e9320]` as `0x401f4854ce8`, Probe-3 read the same address as `0x20296dac0` with a healthy descriptor (`desc[1]=0x1a4665338`), so the slot and descriptor are sound at crash time.
+- Fallback patches are drafted but not applied: E1/E2 fallthrough (`01-e1e2-fallthrough.patch`), alloc-slot repair (`02-alloc-slot-repair.patch`), combined (`03-combined.patch`) — all dry-run clean in `/tmp/opencode/fallback-fix/`. Which one applies depends on the Probe-3/Probe-4 gate verdict.
+- Deploy lessons that are now load-bearing: Recovery has no `python`/`perl`, and `adb exec-out` stdin hangs in `n_tty_read` — `adb push` plus on-device `dd` to the direct node `/dev/block/sdaNN` (never the by-name symlink) with a full-region SHA-256 verify is the only trustworthy write path. The TWRP `apply` ZERO mode loses blocks; the separate `zero` binary in 1 MiB chunks is the safe zeroing path.
+- `tools/read-boot-log.py` defaults fixed for this tablet: winre is `sda38`, first_lba `31087611`, skip `122880` (the old `sda40`/254203 defaults named a GPT that never existed here). `pull-bootlog.sh` accepts adb state `recovery` as well as `device`.
+
+### Round 17 — Probe-3 kernel built, deployed, booted; HW breakpoints never fired (2026-12-14 01:08)
+
+- I rebuilt the kernel with Probe-3 end to end (`UNIXNU_UEFI=/mnt/nvme2/gts7lwifi-work/mu-silicium`, `BUILD_RC:0`): kernel.macho 127352832 B, sha256 `3e8a5d5d…`; payload.img 536870912 B, sha256 `a39cda13…` (payload_kernel_sha256 `56b96359…`, adt `10522747…`, trust_cache `7416ca4f…`). Deployed to the ESP (`sda36`) via the push + on-device `dd` path; full-region SHA-256 matches the host.
+- Boot verdict from the pulled BootLog (`/tmp/opencode/bootlog-probe3boot1/`): every crash row now carries live PF evidence — `x0=0`, `slot=0x20296dac0`, `desc=0,1a4665338,0`, `ctrl=0x20296f7f0` — but all P3 fields are zero (`vE1=vE2=vW=0`, `seq=0`, empty ring) despite `installs=12, installed=1`. The hardware breakpoints never fired. Slot and descriptor are healthy at crash time, so the fault is inside the init gates, unreachable by the current probe. `backboardd` still never starts; DISPLAY stays `owned=0`.
+- A Probe-4 redesign analysis was started (why the HW breakpoints did not fire; software-breakpoint and backtrace alternatives). It produced no report before this checkpoint; the questions are recorded in [`HANDOFF.md`](../HANDOFF.md) for the next session. No fallback patch is applied yet.
+- tzfix14 (locale `.GlobalPreferences.plist` seed, 360 entries, image sha256 `ff073216…`) is built but **not deployed** — it is bundled with the next boot so the result reads cleanly.
+
+### Partition layout (SHNGROOT, as verified on device)
+
+| Partition | Node | Role |
+| --- | --- | --- |
+| ESP | `/dev/block/sda36` (FAT32 `UNIXNU`) | user payloads — never wipe without an explicit ask |
+| OS | `sda37` @1048576 (6077580800 B) | sealed OS root (VROOT) |
+| SystemOS | `sda37` @6079643648 (3303014400 B) | sealed system root (VROOT) |
+| Data | `sda37` @9382658048 (24977080320 B) | APFS Data (tzfix lineage) |
+| boot | `/dev/block/sda22` | boot image |
+| winre | `sda38` | persistent BootLog window |
+
+Stock `userdata` (`sda35`) is untouched.
+
+### Round 18 — checkpoint, device testing paused (2026-12-14)
+
+- I stopped device testing for this checkpoint. The tablet is not attached
+  (`adb devices` empty) and the running analysis produced no report, so I
+  recorded the full state in [`HANDOFF.md`](../HANDOFF.md): what boots, what
+  loops, the Probe-3 evidence (`PF x0=0`, slot `0x20296dac0`, `seq=0`), the
+  deploy path, and the exact next steps for a new session.
+- Documentation pass: `docs/STATUS.md` Rounds 16–18, `README.md` state
+  section, `HANDOFF.md` (new). Context7-verified `read-boot-log.py` API use
+  (`struct.pack`/`unpack`, `argparse`) — no code change needed.
+- Repo state at the checkpoint: this repository is committed and pushed to
+  `publish` (`randwardatake/unixnu-gts7lwifi`). The three upstream working
+  copies (`UniXNU`, `apfs-writer`, `mu-silicium` under the work dir) carry
+  uncommitted board work; their dirty files are inventoried in
+  `HANDOFF.md` and were left unpushed — there are no forks for `UniXNU` or
+  `apfs-writer` to push to, and the `mu-silicium-gts7lwifi` fork needs a
+  three-way decision (local HEAD `0842714` vs fork `5946f733`) before any
+  push.

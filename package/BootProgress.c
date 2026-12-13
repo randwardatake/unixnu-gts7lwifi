@@ -18,6 +18,8 @@ extern kern_return_t host_statistics64(host_t host, host_flavor_t flavor, host_i
 #include <string.h>
 extern void proc_selfname(char *, int);
 extern int proc_selfpid(void);
+extern void boot_progress_probe2_install(void);
+extern size_t boot_progress_probe2_rows(char *, size_t);
 #include <machine/machine_routines.h>
 #include <kern/misc_protos.h>
 #include <kern/boot_progress.h>
@@ -966,6 +968,7 @@ void boot_progress_stage(const char *text) {
   release();
 }
 void boot_progress_process_stage(int pid,const char *name,const char *text) {
+  if(name && text && !strcmp(name,"containermanagerd") && !strncmp(text,"exec process signature",22))boot_progress_probe2_install();
   if(!enabled || !take())return;
   char stamped[BP_COLS];unsigned now=seconds();
   if(!strncmp(text,"exec process signature",22))census_note(name,0);
@@ -1088,6 +1091,7 @@ size_t boot_progress_spawn_rows(char *out,size_t cap) {
     }
     __atomic_store_n(&census_lock,0,__ATOMIC_RELEASE);
   }
+  { char pb[1600]; size_t pn = boot_progress_probe2_rows(pb, sizeof pb); if(pn) SP_ROW("%s", pb); }
 #undef SP_ROW
   return at;
 }

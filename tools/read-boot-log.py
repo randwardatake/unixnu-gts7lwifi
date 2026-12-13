@@ -45,10 +45,13 @@ MAGIC = b'SHLOG001'
 # 8192 blocks of a 59,095,035-block partition. The absolute LBA (61,872,123 here) is what the
 # header records, and the two differ by the partition's first_lba (0x2a8000); passing the
 # absolute value to dd seeks past the end of the partition and reads nothing at all.
-# gts7xlwifi: the window is the last 8192 blocks of winre (sda40): 262,395 blocks starting at absolute LBA
-# 62,196,480 (sysfs start 497,571,840 x 512 / 4096), so skip 254,203. ShengUfs writes it only there.
-DEFAULT_FIRST_LBA = 62196480
-DEFAULT_SKIP = 254203
+# gts7lwifi: verified live 2026-12-13 (header first_lba 31210491 = partition start
+# 31087611 in 4096-blocks + skip 122880; partition sda38 has 131072 blocks).
+# The old sda40/254203 defaults named a GPT that never existed on this device.
+# If the GPT is replanned the window moves with it: recompute skip as
+# (partition_blocks - 8192) and first_lba as (start512 / 8).
+DEFAULT_FIRST_LBA = 31087611
+DEFAULT_SKIP = 122880
 DEFAULT_COUNT = 8192
 
 
