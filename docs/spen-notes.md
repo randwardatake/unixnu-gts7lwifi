@@ -143,3 +143,20 @@ other types, garage changes) and `[t970 pen raw]` (the last four raw packets).
   backboardd routes hover. If the stylus is dropped there too (ApplePencilSessionFilter is loaded), bit 8 gives plain touch.
 - Why the separate service never reached backboardd is not known (the diag has no shared-cache format strings).
 - Pen insert/eject are only logged; no iPadOS consumer for them yet.
+
+## gts7lwifi (SM-T870) addendum, 2026-12-14
+
+I kept `T970Pen.cpp` out of the gts7lwifi package. This board has no W9021
+in its device tree or mainline patch set: the NT36523 touch controller is
+the only input chip, so the inherited Wacom driver has no hardware to
+drive here. Mainline `novatek-nvt-ts.c` (patches 0009/0010/0011) publishes
+fingers only; I found no pen handling in it, and `Gts7NovatekTouch.cpp`
+decodes fingers exactly as mainline does.
+
+What settles the question is a device test, not more code: hold the S Pen
+over the panel while the NT36523 event dump runs and read what arrives on
+reg 0x00. If a new slot/state pattern appears (and a field grows with
+pressure), the NT36523 reports pen events and I add a Stylus collection to
+the touch report, following the T970 lesson above: pen must ride the touch
+device, never a separate HID service. If nothing new appears, the next
+step is a bus scan for a separate pen sensor, not more touch code.

@@ -38,3 +38,10 @@ local = "drivers/ArmCpu"
 name = "QcomXnuUsbDebug"
 kind = "driver"
 local = "drivers/QcomXnuUsbDebug"
+
+# microSD on SM8250 SDCC2: ShengSd (probe-only v1 port of OdinSd's SM8750 driver). Identifies the card and
+# keeps the card log at blocks-8192; publishes no block device. Nothing else reads it yet.
+[[source]]
+name = "ShengSd"
+kind = "driver"
+local = "drivers/ShengSd"

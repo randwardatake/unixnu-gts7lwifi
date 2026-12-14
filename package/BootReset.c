@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Board glue for BootResetCore.h on alioth: map the IMEM restart-reason window, write
-// "bootloader" into it, read it back, then PSCI SYSTEM_RESET. Nothing here runs without
-// BootLog's boot arguments (autoreset=<seconds>, see BootLog.c).
+// Board glue for BootResetCore.h on gts7lwifi: map the IMEM restart-reason window, write
+// "bootloader" or "recovery" into it, read it back, then PSCI SYSTEM_RESET. Nothing here
+// runs without BootLog's boot arguments (autoreset=<seconds> [<= reset-recovery=1], see BootLog.c).
 //
 // Why IMEM and not the SPMI PMIC arbiter that the sheng board uses: alioth's devicetree
 // puts the reason cell at qcom,msm-imem@146bf000 + 0x65c = 0x146bf65c, and the phone was
@@ -52,8 +52,13 @@ enum {SpmiCmd = 0x00, SpmiStatus = 0x08, SpmiWdata0 = 0x10, SpmiRdata0 = 0x18};
 enum {SpmiOpExtWritel = 0, SpmiStatusDone = 1, SpmiStatusErr = 0x0e, SpmiPollLimit = 1000};
 // QPNP_PON_SOFT_RB_SPARE at SPMI address 0x88f on SID 0 (PPID 0x08): the PMIC's own copy of
 // the restart reason. GEN2 parts keep it in bits 7:1, older parts in bits 7:2, so the subtype
-// at 0x805 decides the shift. Bootloader = 2 (enum pon_restart_reason).
-enum {PonSubtype = 0x805, PonSpare = 0x88f, PonGen2Subtype = 0x04, PonReasonBootloader = 0x02};
+// at 0x805 decides the shift. enum pon_restart_reason (qpnp-power-on.h: recovery 0x01,
+// bootloader 0x02).
+enum {PonSubtype = 0x805, PonSpare = 0x88f, PonGen2Subtype = 0x04, PonReasonRecovery = 0x01, PonReasonBootloader = 0x02};
+// PM8150 PON (SID 0, PPID 0x08) cable-trigger register, same APID the spare cell uses:
+// SPMI address = PPID<<8 | reg = 0x800 + 0x80 = 0x880, same peripheral base as the
+// spare cell at 0x88f (0x800 + 0x8f).
+enum {PonTriggerEn = 0x800 + BR_PON_TRIGGER_EN};
 enum {SpmiObsStride = 0x80, SpmiChnlStride = 0x10000};
 
 // ml_io_map hands out permanent mappings (io_submap, KMA_PERMANENT) that ml_io_unmap cannot
@@ -168,9 +173,36 @@ static int pon_write(unsigned addr, uint8_t value) {
   return 3;
 }
 
-// Records bootloader in the PM8150 spare cell and reads it back. 0 = taken. The subtype is
-// read rather than assumed, because the wrong shift records a reason the bootloader ignores.
-static int pon_mark_bootloader(char *text, unsigned cap) {
+// Disarms the cable power-on triggers (PON_TRIGGER_EN bits 6|5) so a poweroff with a
+// charger attached stays off, the sm8250-mainline pmOS patch 0032 behaviour moved to the
+// point where this board actually powers off. Opt-in: only when t970-no-cable-on=1,
+// because the bootloader may re-arm the triggers on every boot and the power key is the
+// only way back in once they are cleared. Best-effort: a refusal is reported, never
+// fatal to the poweroff. 0 = cleared and verified.
+int boot_reset_no_cable_power_on(char *text, unsigned cap) {
+  unsigned on = 0;
+  PE_parse_boot_argn("t970-no-cable-on", &on, sizeof(on));
+  if (!on) {
+    snprintf(text, cap, "pon: cable triggers left armed (t970-no-cable-on=0)");
+    return 0;
+  }
+  if (pon_ready(text, cap)) return 1;
+  IOLockLock(pon_lock);
+  uint8_t before = 0, after = 0;
+  int rc = pon_read(PonTriggerEn, &before);
+  if (!rc) rc = pon_write(PonTriggerEn, br_pon_trigger_en_no_cable(before));
+  if (!rc) rc = pon_read(PonTriggerEn, &after);
+  IOLockUnlock(pon_lock);
+  const int taken = !rc && !(after & BR_PON_TRIGGER_MASK);
+  snprintf(text, cap, "pon: trigger_en %02x -> %02x rc=%d %s", before, after, rc,
+           taken ? "ok" : "NOT CLEARED");
+  return taken ? 0 : 3;
+}
+
+// Records one reason (enum pon_restart_reason) in the PM8150 spare cell and reads it back.
+// 0 = taken. The subtype is read rather than assumed, because the wrong shift records a
+// reason the bootloader ignores.
+static int pon_mark_reason(unsigned reason, char *text, unsigned cap) {
   if (pon_ready(text, cap)) return 1;
   IOLockLock(pon_lock);
   uint8_t subtype = 0, before = 0, after = 0;
@@ -181,7 +213,7 @@ static int pon_mark_bootloader(char *text, unsigned cap) {
     return 2;
   }
   const unsigned shift = subtype >= PonGen2Subtype ? 1u : 2u;
-  const uint8_t mask = (uint8_t)(0xffu << shift), want = (uint8_t)(PonReasonBootloader << shift);
+  const uint8_t mask = (uint8_t)(0xffu << shift), want = (uint8_t)(reason << shift);
   (void)pon_read(PonSpare, &before);
   rc = pon_write(PonSpare, (uint8_t)((before & (uint8_t)~mask) | want));
   if (!rc) rc = pon_read(PonSpare, &after);
@@ -213,42 +245,51 @@ int boot_reset_probe(char *text, unsigned cap) {
   return known ? 0 : 1;
 }
 
-// Writes "bootloader" into the cell and verifies it, without restarting. Done once early in
-// an unattended run, it sends every later restart to fastboot: the timed one below, or a
-// long press of the power key. 0 = written and verified.
-int boot_reset_mark_bootloader(char *text, unsigned cap) {
+// Writes one reason word into the cell and verifies it, without restarting, and records the
+// same reason in the PMIC spare cell (the pair the vendor kernel writes). The PMIC refusal is
+// reported but does not fail the mark: IMEM alone is the cell the bootloader reads.
+static int mark_reason(uint32_t reason, unsigned pon_reason, char *text, unsigned cap) {
   volatile uint32_t *imem = map_imem();
   if (!imem) {
     snprintf(text, cap, "mark refused: imem map refused");
     return 1;
   }
   uint32_t before = 0, after = 0;
-  const int rc = br_mark(imem, BR_REASON_BOOTLOADER, &before, &after);
+  const int rc = br_mark(imem, reason, &before, &after);
   ml_io_unmap((vm_offset_t)imem, ImemSize);
-  // The PMIC cell is recorded alongside IMEM, the pair the vendor kernel writes. Its own
-  // refusal is reported but does not fail the mark: IMEM alone is the cell the bootloader
-  // reads, and a missing PMIC is worth knowing rather than worth aborting a boot over.
   char pon[128] = "";
-  const int pon_rc = pon_mark_bootloader(pon, sizeof(pon));
+  const int pon_rc = pon_mark_reason(pon_reason, pon, sizeof(pon));
   snprintf(text, cap, "mark: %08x -> %08x rc=%d | %s pon_rc=%d", before, after, rc, pon, pon_rc);
   return rc;
 }
 
-// Writes "bootloader" into the cell, verifies it, then PSCI SYSTEM_RESET. Returns only when
-// something refused (text says what); the cell is left as it was on a refusal.
-int boot_reset_bootloader(char *text, unsigned cap) {
+// Writes "bootloader" into the cell and verifies it, without restarting. Done once early in
+// an unattended run, it sends every later restart to fastboot: the timed one below, or a
+// long press of the power key. 0 = written and verified.
+int boot_reset_mark_bootloader(char *text, unsigned cap) {
+  return mark_reason(BR_REASON_BOOTLOADER, PonReasonBootloader, text, cap);
+}
+
+// Writes "recovery" into the cell and verifies it, without restarting. Done once early in an
+// unattended run, it sends every later restart to recovery (adb): the timed one below, a panic
+// the PMIC turns into a restart, or a long press of the power key. 0 = written and verified.
+int boot_reset_mark_recovery(char *text, unsigned cap) {
+  return mark_reason(BR_REASON_RECOVERY, PonReasonRecovery, text, cap);
+}
+
+static int do_reset(uint32_t reason, unsigned pon_reason, char *text, unsigned cap) {
   volatile uint32_t *imem = map_imem();
   if (!imem) {
     snprintf(text, cap, "reset refused: imem map refused");
     return 1;
   }
   uint32_t before = 0, after = 0;
-  const int rc = br_mark(imem, BR_REASON_BOOTLOADER, &before, &after);
+  const int rc = br_mark(imem, reason, &before, &after);
   ml_io_unmap((vm_offset_t)imem, ImemSize);
   // The PMIC cell must be written before the reset, and its refusal must be visible in the
   // text that only survives when the reset does not happen. It does not stop the reset.
   char pon[128] = "";
-  const int pon_rc = pon_mark_bootloader(pon, sizeof(pon));
+  const int pon_rc = pon_mark_reason(pon_reason, pon, sizeof(pon));
   snprintf(text, cap, "reset: %08x -> %08x rc=%d | %s pon_rc=%d", before, after, rc, pon, pon_rc);
   if (rc) return 10 + rc;
   psci(PsciSystemReset, 0);
@@ -264,6 +305,19 @@ int boot_reset_bootloader(char *text, unsigned cap) {
   }
   IOSleep(2000);
   return 99;   // neither the SMC nor PS_HOLD restarted the part
+}
+
+// Writes "bootloader" into the cell, verifies it, then PSCI SYSTEM_RESET. Returns only when
+// something refused (text says what); the cell is left as it was on a refusal.
+int boot_reset_bootloader(char *text, unsigned cap) {
+  return do_reset(BR_REASON_BOOTLOADER, PonReasonBootloader, text, cap);
+}
+
+// Writes "recovery" into the cell, verifies it, then PSCI SYSTEM_RESET: the tablet comes back
+// in LineageOS recovery with adb, where the host watcher pulls the BootLog. Returns only when
+// something refused (text says what).
+int boot_reset_recovery(char *text, unsigned cap) {
+  return do_reset(BR_REASON_RECOVERY, PonReasonRecovery, text, cap);
 }
 
 // The APSS watchdog (qcom,wdt@17c10000, bark-time 0x4e20 = 20 s, pet-time 0x3a98 = 15 s,

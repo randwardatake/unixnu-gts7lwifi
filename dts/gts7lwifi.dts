@@ -82,3 +82,13 @@
 // Storage: the UFS host controller and PHY are disabled in sm8250.dtsi; ShengUfs binds to them.
 &ufs { status = "okay"; };
 &ufsphy { status = "okay"; };
+
+// microSD: SM8250 SDCC2 (sdc2) at 0x8804000. ShengSd (probe-only v1) matches on the compatible
+// string and keeps the card log at blocks-8192; it publishes no block device and never touches
+// the GPT areas. No interrupt v1: the driver polls, and the bootloader leaves the rails as-is.
+/ { sdhc@8804000 {
+    compatible = "qcom,sm8250-sdhci", "qcom,sdhci-msm-v5";
+    reg = <0 0x08804000 0 0x1000>;
+    unixnu,adt-name = "sdhc";
+    status = "okay";
+}; };

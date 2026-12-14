@@ -25,7 +25,8 @@ enum {
   BR_IMEM_REASON_BYTE = 0x65c,      // restart_reason@65c, the cell's offset inside the IMEM window
   BR_IMEM_WINDOW = 0x1000,          // the window the devicetree declares
   BR_REASON_BOOTLOADER = 0x77665500u,   // msm-poweroff.c: bootloader
-  BR_REASON_RECOVERY = 0x77665501u,     // msm-poweroff.c: the fallback reason
+  BR_REASON_REBOOT = 0x77665501u,       // msm-poweroff.c: the fallback (plain reboot)
+  BR_REASON_RECOVERY = 0x77665502u,     // msm-poweroff.c: "recovery" (PON 0x01); 0x...01 is plain reboot, not recovery
   BR_POLLS = 100000
 };
 
@@ -54,9 +55,26 @@ static inline int br_read(volatile uint32_t *imem, uint32_t *value) {
   return 0;
 }
 
+// Cable power-on triggers in the PM8150 PON PON_TRIGGER_EN register (Linux
+// qcom-pon.c, applied here from the sm8250-mainline pmOS patch series 0032:
+// a POWER_OFF_PREPARE handler clears these two bits so a device powered off
+// with a charger attached stays off; the power key and RTC triggers stay).
+enum {
+  BR_PON_TRIGGER_EN = 0x80,          // PON regmap offset of PON_TRIGGER_EN
+  BR_PON_TRIGGER_CBLPWR = 1u << 6,   // cable power-on trigger enable
+  BR_PON_TRIGGER_PON1 = 1u << 5,     // PON1 power-on trigger enable
+  BR_PON_TRIGGER_MASK = BR_PON_TRIGGER_CBLPWR | BR_PON_TRIGGER_PON1,
+};
+
+// The PON_TRIGGER_EN value with both cable triggers cleared. Pure, so a host
+// test can check that only the cable bits change.
+static inline uint8_t br_pon_trigger_en_no_cable(uint8_t current) {
+  return (uint8_t)(current & (uint8_t)~BR_PON_TRIGGER_MASK);
+}
+
 // A value the bootloader will consume as a reason it knows. Any other value is
 // left for the caller to report rather than silently overwritten.
 static inline int br_known(uint32_t value) {
-  return value == 0 || value == BR_REASON_BOOTLOADER || value == BR_REASON_RECOVERY;
+  return value == 0 || value == BR_REASON_BOOTLOADER || value == BR_REASON_REBOOT || value == BR_REASON_RECOVERY;
 }
 #endif

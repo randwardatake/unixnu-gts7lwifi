@@ -11,10 +11,22 @@
 #include <vm/vm_map.h>
 #include <mach/arm/thread_status.h>
 #include <arm64/proc_reg.h>
+#include <vm/vm_shared_region.h>
+#include <arm/cpuid.h>
 extern int proc_selfpid(void);
 extern void proc_selfname(char *, int);
 extern kern_return_t task_set_state(task_t, int, thread_state_t, mach_msg_type_number_t);
+extern kern_return_t task_get_state(task_t, int, thread_state_t, mach_msg_type_number_t *);
 
+// PROBE4 (diagnostic): same sites as PROBE3, but the slide is read from the
+// shared region (sr_slide) instead of the per-task cache
+// (task_shared_region_slide). At the exec-signature install point the cache
+// is still -1 (0xFFFFFFFF) on a fresh task — it is only filled by dyld's
+// map_file, after exec — so PROBE3 programmed BVRs off by 0xFFFFFFFF and
+// never trapped (installs=12, seq=0). sr_slide itself is set by the first
+// dyld map_file (vm_shared_region.c) long before containermanagerd execs.
+// audit: FEASIBILITY-2026-12-14.md §1 (R1).
+//
 // PROBE3 (diagnostic): hardware breakpoints on the CFDateFormatter init gates
 // in containermanagerd. Install is keyed to the core's census hook point
 // ("exec process signature enter", bsd/kern/kern_exec.c) through
@@ -44,11 +56,36 @@ struct probe3_hit {
 };
 static struct probe3_hit probe3_ring[PROBE3_RING];
 static unsigned probe3_lock,probe3_installed,probe3_installs,probe3_seq,probe3_ring_next;
+/* PROBE4: last install-time snapshot. rows() rebuilds probe3_log from the
+ * ring on every call, so the falsification line must survive in its own
+ * globals instead of inside probe3_log. */
+static uint64_t probe4_stash_slide,probe4_stash_cache,probe4_stash_bvr0,probe4_stash_bcr0;
+/* D-1: ground-truth register snapshot (hardware, not task template echo). */
+static uint64_t probe5_hw_bcr,probe5_hw_bvr,probe5_hw_mdscr,probe5_hw_oslsr,probe5_hw_dfr0;
+static unsigned probe5_hw_el,probe5_hw_valid;
+static unsigned probe4_stash_pairs,probe4_stash_r1,probe4_stash_r2;
 static char probe3_log[4096];
 static const char *const probe3_tag[P3_SLOT_COUNT] = {"E1","E2","WRAP"};
+/* PROBE4: the per-task slide cache is -1 at exec-signature install time
+ * (see header comment). Read the region's own slide, set by the first
+ * dyld map_file, which is valid by then. The per-task cache remains the
+ * fallback for the (late) case where the region is not yet attached.
+ * task->shared_region is read directly: vm_shared_region_get() would
+ * retain the region on every call (and probe4_slide runs on every hit,
+ * including trap context), leaking a reference each time. */
+static uint64_t probe4_slide(void) {
+ struct vm_shared_region *sr=current_task()->shared_region;
+ if(sr && sr->sr_slide)return (uint64_t)sr->sr_slide;
+ int32_t cached=(int32_t)current_task()->task_shared_region_slide;
+ return cached>0?(uint64_t)(uint32_t)cached:0;
+}
+static unsigned probe4_pairs(void) {
+ arm_debug_info_t *d=arm_debug_info();
+ return d?d->num_breakpoint_pairs:0;
+}
 static void probe3_record(unsigned tag,arm_saved_state_t *state,uint64_t pc_off) {
  struct probe3_hit snap={0};
- uint64_t slide=current_task()->task_shared_region_slide;
+ uint64_t slide=probe4_slide();
  snap.tag=tag;snap.pc_off=pc_off;snap.slide=slide;
  snap.lr_off=(uint64_t)get_saved_state_lr(state)-slide;
  snap.sp=(uint64_t)get_saved_state_sp(state);snap.fp=(uint64_t)get_saved_state_fp(state);
@@ -67,18 +104,56 @@ static void probe3_record(unsigned tag,arm_saved_state_t *state,uint64_t pc_off)
  __atomic_store_n(&probe3_lock,0,__ATOMIC_RELEASE);
 }
 void boot_progress_probe2_install(void) {
- uint64_t slide=current_task()->task_shared_region_slide;
+ /* PROBE4: sr_slide, not the per-task cache (still -1 at this hook). */
+ uint64_t slide=probe4_slide();
  if(!slide)return;
  arm_debug_state64_t want={0};
  for(unsigned i=0;i<16;++i) {want.bcr[i]=ARM_DBGBCR_TYPE_IVA|ARM_DBG_CR_LINKED_UNLINKED;want.wcr[i]=ARM_DBG_CR_LINKED_UNLINKED;}
  for(unsigned i=0;i<PROBE3_CPU_BREAKPOINTS;++i) {
-  want.bvr[i]=slide+probe3_site[i];want.bcr[i]|=ARM_DBG_CR_ENABLE_ENABLE;
+  /* D-1 fix: BAS=0b1111 (0x1E0). Without BAS hardware BCR=0x5 (BAS=0 RESERVED);
+   * Kryo treats it as disabled, hence seq=0 in Boot 1/2. With BAS: 0x1E5. */
+   want.bvr[i]=slide+probe3_site[i];want.bcr[i]|=ARM_DBG_CR_ENABLE_ENABLE|ARM_DBG_CR_BYTE_ADDRESS_SELECT_MASK;
  }
  __atomic_fetch_add(&probe3_installs,1,__ATOMIC_RELAXED);
  kern_return_t r1=task_set_state(current_task(),ARM_DEBUG_STATE64,(thread_state_t)&want,ARM_DEBUG_STATE64_COUNT);
  kern_return_t r2=machine_thread_set_state(current_thread(),ARM_DEBUG_STATE64,(thread_state_t)&want,ARM_DEBUG_STATE64_COUNT);
- if(r1==KERN_SUCCESS || r2==KERN_SUCCESS)
+ if(r1==KERN_SUCCESS || r2==KERN_SUCCESS) {
   __atomic_store_n(&probe3_installed,1,__ATOMIC_RELAXED);
+ }
+ /* The read-back below runs unconditionally, success or not.
+  * PROBE4 one-boot falsification: pairs==0 means the SM8250 debug-id
+   * (ID_AA64DFR0_EL1) reported no debug arch — HW BPs are dead on this
+   * silicon, fall back to PF-time observation. Pairs>0 + valid slide +
+   * seq>0 (P3 rows) confirms the slide=-1 diagnosis. */
+  /* D-1: thread-state read-back (hardware path), not task template echo.
+   * task_get_state returned the raw task template (Boot 1/2 bcr0=1 artefact);
+   * machine_thread_get_state returns the masked thread copy (0x1E5 expected). */
+  arm_debug_state64_t got={0};
+  mach_msg_type_number_t got_count=ARM_DEBUG_STATE64_COUNT;
+  kern_return_t r3=machine_thread_get_state(current_thread(),ARM_DEBUG_STATE64,(thread_state_t)&got,&got_count);
+  probe4_stash_slide=probe4_slide();
+  probe4_stash_pairs=probe4_pairs();
+  probe4_stash_r1=(unsigned)r1;probe4_stash_r2=(unsigned)r2;
+  probe4_stash_bvr0=r3==KERN_SUCCESS?(uint64_t)got.bvr[0]:0;
+  probe4_stash_bcr0=r3==KERN_SUCCESS?(uint64_t)got.bcr[0]:0;
+  probe4_stash_cache=(uint64_t)current_task()->task_shared_region_slide;
+  /* D-1 ground truth: read the actual debug registers on this CPU.
+   * machine_thread_set_state above programs hardware when thread==current;
+   * if BCR reads back 0x1E5 + MDSCR.MDE=1 + OSLSR=0 + EL=1 and seq is still
+   * 0, the remaining explanation is Kryo-specific (SW BRK path, §2d). */
+  {
+   uint64_t v_bcr=0,v_bvr=0,v_mdscr=0,v_oslsr=0,v_dfr0=0;
+   uint32_t v_el=0;
+   __asm__ volatile("mrs %0, DBGBCR0_EL1" : "=r"(v_bcr));
+   __asm__ volatile("mrs %0, DBGBVR0_EL1" : "=r"(v_bvr));
+   __asm__ volatile("mrs %0, MDSCR_EL1" : "=r"(v_mdscr));
+   __asm__ volatile("mrs %0, OSLSR_EL1" : "=r"(v_oslsr));
+   __asm__ volatile("mrs %0, ID_AA64DFR0_EL1" : "=r"(v_dfr0));
+   v_el=(uint32_t)__builtin_arm_rsr64("CurrentEL");
+   probe5_hw_bcr=v_bcr;probe5_hw_bvr=v_bvr;probe5_hw_mdscr=v_mdscr;
+   probe5_hw_oslsr=v_oslsr;probe5_hw_dfr0=v_dfr0;probe5_hw_el=v_el;
+   probe5_hw_valid=1;
+  }
 }
 static void probe3_collect(void) {
  int self=proc_selfpid();
@@ -116,7 +191,21 @@ size_t boot_progress_probe2_rows(char *out,size_t cap) {
  probe3_log[0]=0;
  unsigned long used=0;
  int r=snprintf(probe3_log+used,sizeof(probe3_log)-used,"P3 installs=%u installed=%u seq=%u\n",probe3_installs,probe3_installed,probe3_seq);
+ /* PROBE4 falsification snapshot (last install): pairs==0 => debug-id dead,
+  * HW BPs impossible on this silicon; slide!=cache(ffffffff) confirms the
+  * -1 cache diagnosis; bvr0/bcr0 show the read-back registers. */
+ r=snprintf(probe3_log+used,sizeof(probe3_log)-used,"P4 slide=%llx pairs=%u r1=%x r2=%x bvr0=%llx bcr0=%llx cache=%llx\n",
+  (unsigned long long)probe4_stash_slide,(unsigned)probe4_stash_pairs,(unsigned)probe4_stash_r1,(unsigned)probe4_stash_r2,
+  (unsigned long long)probe4_stash_bvr0,(unsigned long long)probe4_stash_bcr0,(unsigned long long)probe4_stash_cache);
  if(r>0)used=(unsigned long)r<sizeof(probe3_log)-used?used+(unsigned long)r:sizeof(probe3_log)-1;
+ /* D-1: hardware ground truth (BCR/BVR/MDSCR/OSLSR/DFR0/EL). */
+ if(probe5_hw_valid) {
+  r=snprintf(probe3_log+used,sizeof(probe3_log)-used,"P5 hw=BCR%llx BVR%llx MDSCR%llx OSLSR%llx DFR0%llx EL%u\n",
+   (unsigned long long)probe5_hw_bcr,(unsigned long long)probe5_hw_bvr,
+   (unsigned long long)probe5_hw_mdscr,(unsigned long long)probe5_hw_oslsr,
+   (unsigned long long)probe5_hw_dfr0,(unsigned)probe5_hw_el);
+  if(r>0)used=(unsigned long)r<sizeof(probe3_log)-used?used+(unsigned long)r:sizeof(probe3_log)-1;
+ }
  /* Newest first: the caller copies into a fixed buffer, so truncation drops
   * the oldest hits, never the latest. Ring seqs are the last PROBE3_RING hits. */
  for(unsigned done=0;done<PROBE3_RING && used<sizeof(probe3_log)-1;++done) {
@@ -159,7 +248,7 @@ static void capture_exception(void *saved,unsigned esr,uint64_t far) {
  f->valid=0;f->pid=proc_selfpid();proc_selfname(f->name,sizeof(f->name));
  f->pc=(uint64_t)get_saved_state_pc(state);f->lr=(uint64_t)get_saved_state_lr(state);
  f->sp=(uint64_t)get_saved_state_sp(state);f->fp=(uint64_t)get_saved_state_fp(state);f->esr=esr;f->far=far;
- f->slide=current_task()->task_shared_region_slide;
+ f->slide=probe4_slide();
  for(unsigned i=0;i<29;++i)f->x[i]=(uint64_t)get_saved_state_reg(state,i);
  f->valid=1;
  __atomic_store_n(&fault_lock,0,__ATOMIC_RELEASE);
@@ -167,7 +256,7 @@ static void capture_exception(void *saved,unsigned esr,uint64_t far) {
 
 int boot_progress_user_breakpoint(void *saved,unsigned esr) {
  arm_saved_state_t *state=saved;
- uint64_t slide=current_task()->task_shared_region_slide;
+ uint64_t slide=probe4_slide();
  uint64_t pc=(uint64_t)get_saved_state_pc(state);
  if(slide && pc>slide) {
   uint64_t off=pc-slide;
@@ -207,7 +296,7 @@ void boot_progress_exit_fault(int pid,unsigned signal,char *out,unsigned long ca
    f.valid=1;f.pid=pid;proc_selfname(f.name,sizeof(f.name));
    f.pc=(uint64_t)get_saved_state_pc(state);f.lr=(uint64_t)get_saved_state_lr(state);
    f.sp=(uint64_t)get_saved_state_sp(state);f.fp=(uint64_t)get_saved_state_fp(state);
-   f.slide=current_task()->task_shared_region_slide;
+   f.slide=probe4_slide();
   }
  }
  probe3_collect();

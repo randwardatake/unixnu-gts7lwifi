@@ -32,6 +32,11 @@ extern "C" volatile uint64_t t970_halt_restart_seen[2];
 volatile uint64_t t970_halt_restart_seen[2];
 // gts7xlwifi: the speaker amplifiers mute and power down first (T970Audio.cpp), or the speakers pop as the supply drops. Not on a panic.
 extern "C" void t970_audio_quiesce(void) __attribute__((weak_import));
+// gts7lwifi-only (BootReset.c, same archive): disarm the PM8150 cable power-on triggers
+// before SYSTEM_OFF, so a halt with a charger attached stays off (pmOS patch 0032).
+// Opt-in via t970-no-cable-on=1, which boot_reset_no_cable_power_on itself checks.
+// Weak import so this file still links on boards without BootReset.
+extern "C" int boot_reset_no_cable_power_on(char *, unsigned) __attribute__((weak_import));
 static int t970_halt_restart(unsigned type)
 {
   uint64_t function;
@@ -49,6 +54,15 @@ static int t970_halt_restart(unsigned type)
   }
   t970_halt_restart_seen[0] = type;
   if (type != kPEPanicRestartCPU && t970_audio_quiesce) t970_audio_quiesce();
+  // gts7lwifi: a halt is a poweroff, not a panic restart. Clear the cable triggers
+  // first (0032), or the charger turns the tablet straight back on. A panic does not:
+  // the autoreset path owns the restart reason, and a cable-triggered boot is the
+  // recovery route we want there.
+  if ((type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) && &boot_reset_no_cable_power_on) {
+    char pon[80] = "";
+    const int rc = boot_reset_no_cable_power_on(pon, sizeof(pon));
+    IOLog("T970PlatformPower: cable power-on %s (%s)\n", rc ? "NOT cleared" : "handled", pon);
+  }
   register uint64_t x0 __asm__("x0") = function;
   register uint64_t x1 __asm__("x1") = 0;
   register uint64_t x2 __asm__("x2") = 0;

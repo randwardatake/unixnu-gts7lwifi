@@ -8,6 +8,9 @@
 //   1  read-only: map DSI0 and DSI1 and record their registers. No write of any kind.
 //   2  panel bring-up, then the visible test: maximum, minimum, then t970-bl (default 231), 2 s apart
 //   3  panel bring-up, t970-bl-level, then the iOS brightness service (presented as AppleARMBacklight)
+// t970-bl-hz=<n>: 120 (default, the init sequence's leave-behind) or 60 (patch 0030,
+//   page 0x2a reg 0x23 = 0x0c at the same pixel clock; the presenter still assumes
+//   120 Hz timing, so 60 is a bring-up experiment, not a default).
 // t970-bl-dsi=<mask>: which controllers carry the commands, 1 DSI0, 2 DSI1, 3 both (default). The
 // NT36523 panel is split over both links (mainline sends every DCS write with
 // mipi_dsi_dual_dcs_write_seq_multi); this driver sends the same packets on each selected link in
@@ -236,6 +239,19 @@ int replayInitSequence() {
     return rc;
 }
 
+// The 60 Hz switch from mainline patch 0030: page 0x2a register 0x23 = 0x0c (120 Hz is
+// 0x0d, the value the init sequence leaves), reached through the same page/bank writes
+// the vendor driver uses. The DSI timing does not change: the panel stretches its own
+// vertical front porch at the same pixel clock. Opt-in only (t970-bl-hz=60); the default
+// stays 120 Hz because the GOP/presenter path here was built against the 120 Hz timing
+// the bootloader left, and a 60 Hz panel under a 120 Hz scanout assumption tears.
+int apply60Hz() {
+    static const uint8_t sequence[][2] = {{0xff, 0x2a}, {0xfb, 0x01}, {0x23, 0x0c}, {0xff, 0x10}, {0xfb, 0x01}};
+    int rc = 0;
+    for (const auto &write : sequence) rc |= longWrite(write, sizeof(write));
+    return rc;
+}
+
 // Reads only: what the boot loader left the controller in. Called from the read-only mode.
 void snapshot() {
     native_backlight_stats[13] = (int32_t)rd(kHwVersion);
@@ -416,6 +432,19 @@ void panelThread(void *, wait_result_t) {
     native_backlight_stats[0] = 21;
     if (replayInitSequence()) native_backlight_stats[9] = -22;
     native_backlight_stats[0] = 22;
+    // Opt-in 60 Hz (t970-bl-hz=60, patch 0030): same pixel clock, the panel stretches
+    // its porch. request[0..1] record before/after so BootLog shows whether it took;
+    // request[0] carries the level later, so this is overwritten there on purpose.
+    unsigned hz = 120;
+    PE_parse_boot_argn("t970-bl-hz", &hz, sizeof(hz));
+    if (hz == 60) {
+        native_backlight_request[0] = 60;
+        IOLockLock(gLock);
+        const int rc = apply60Hz();
+        IOLockUnlock(gLock);
+        native_backlight_request[1] = rc ? -60 : 60;
+        if (rc) native_backlight_stats[9] = -23;
+    }
     // The starting level (t970-bl-level, default 231). Mode 2 adds the visible test before it: maximum, then minimum, 2 s each
     // (v84-v86 showed both on the panel). stats[0] 11..13 mark the steps.
     if (gMode == 2) {

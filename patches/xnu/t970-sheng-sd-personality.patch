@@ -1,0 +1,16 @@
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -47,5 +47,13 @@ const char * gIOKernelConfigTables =
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+     "     'IOProbeScore'    = 500:32;"
+     "   }"
++#endif
++#if defined(XNU_SHENG_SD) && XNU_SHENG_SD
++    "   ,{"
++    "     'IOClass'         = ShengSd;"
++    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IOProbeScore'    = 1000:32;"
++    "   }"
+ #endif
+     ")";
++

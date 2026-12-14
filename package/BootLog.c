@@ -329,6 +329,8 @@ extern volatile uint32_t native_adreno_view_diag[6] __attribute__((weak_import))
 extern int boot_reset_probe(char *, unsigned) __attribute__((weak_import));
 extern int boot_reset_bootloader(char *, unsigned) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *, unsigned) __attribute__((weak_import));
+extern int boot_reset_recovery(char *, unsigned) __attribute__((weak_import));
+extern int boot_reset_mark_recovery(char *, unsigned) __attribute__((weak_import));
 extern int boot_reset_watchdog(uint32_t, char *, unsigned) __attribute__((weak_import));
 extern volatile uint64_t native_adreno_import_diag[10] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_import_stage __attribute__((weak_import));
@@ -373,6 +375,7 @@ static int boot_log_started;
 static unsigned tick_first, tick_seen_seq, tick_seen_at;
 static int tick_reset_tried;
 static uint32_t tick_autoreset;
+static int tick_reset_recovery;   // 1: the timed restart (and an early mark) go to recovery, not fastboot
 static volatile unsigned log_sync_seq;
 /* Which step of a round the writer is in, for a round that never finishes. Every wait on that path
  * is supposed to be bounded (the SCSI commands carry deadlines and poison the controller on
@@ -2257,19 +2260,26 @@ void boot_log_tick(unsigned now) {
     tick_first = now; tick_seen_at = now;
     // An unattended run must come back however it ends: on the desktop past its deadline (int-229 first suspected) or in a panic seconds
     // after the start, before UFS and this log exist (int-229: a duplicate class at PE_lockdown_iokit). So the first tick, independent of
-    // log=1, marks the cell (any restart is fastboot) and arms the hypervisor's watchdog, which bites a minute after the pings stop:
-    // after the autoreset deadline, or when a panic parks the cores.
-    uint32_t autoreset = 0;
+    // log=1, marks the cell (reset-recovery=1: any restart is recovery with adb; without it, fastboot) and arms the hypervisor's
+    // watchdog, which bites a minute after the pings stop: after the autoreset deadline, or when a panic parks the cores.
+    uint32_t autoreset = 0, recovery = 0;
     // The probe is called for its text, not for a verdict: what the cell held at boot is worth
     // recording, but it must not decide whether the cell may be rewritten. It used to be the gate
     // and refused every run: it returns 0 only when the cell already holds a reason br_known()
     // accepts, this handset leaves 0x4ab2b0e2 in it, so the mark, the PON write and the reset were
     // skipped on every boot (boot-usb101, 273 rounds, known=0). Whether the cell held an old reason
     // says nothing about whether it can be overwritten.
+    if (PE_parse_boot_argn("reset-recovery", &recovery, sizeof recovery) && recovery) tick_reset_recovery = 1;
     if (PE_parse_boot_argn("autoreset", &autoreset, sizeof autoreset) && autoreset) {
       tick_autoreset = autoreset;
       if (&boot_reset_probe) (void)boot_reset_probe(boot_log_reset_probe_text, sizeof boot_log_reset_probe_text);
-      if (&boot_reset_mark_bootloader) boot_reset_mark_bootloader(boot_log_reset_mark, sizeof boot_log_reset_mark);
+      // The early mark decides where every later restart lands, so it must match the deadline's
+      // target: recovery with reset-recovery=1 (adb open for the host watcher), fastboot without.
+      if (tick_reset_recovery) {
+        if (&boot_reset_mark_recovery) boot_reset_mark_recovery(boot_log_reset_mark, sizeof boot_log_reset_mark);
+      } else if (&boot_reset_mark_bootloader) {
+        boot_reset_mark_bootloader(boot_log_reset_mark, sizeof boot_log_reset_mark);
+      }
       if (&boot_reset_watchdog) boot_reset_watchdog(autoreset + 60, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
     }
     uint32_t mode = 0;
@@ -2320,12 +2330,14 @@ void boot_log_tick(unsigned now) {
   // header still names the last complete round either way.
   if (now - tick_seen_at > ResetSyncGrace && elapsed < tick_autoreset + ResetSyncGrace) return;
   tick_reset_tried = 1;
-  if (!&boot_reset_bootloader) {
+  if (tick_reset_recovery ? !&boot_reset_recovery : !&boot_reset_bootloader) {
     strlcpy(boot_log_reset_result, "autoreset skipped: no reset entry point", sizeof boot_log_reset_result);
     return;
   }
-  // The text is only readable if the reset is refused; on success the tablet restarts into fastboot.
-  const int rc = boot_reset_bootloader(boot_log_reset_result, sizeof boot_log_reset_result);
+  // The text is only readable if the reset is refused; on success the tablet restarts into recovery
+  // (reset-recovery=1, adb open) or into fastboot.
+  const int rc = tick_reset_recovery ? boot_reset_recovery(boot_log_reset_result, sizeof boot_log_reset_result)
+                                     : boot_reset_bootloader(boot_log_reset_result, sizeof boot_log_reset_result);
   char tail[24]; snprintf(tail, sizeof tail, " (returned %d)", rc);
   strlcat(boot_log_reset_result, tail, sizeof boot_log_reset_result);
 }

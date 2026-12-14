@@ -17,3 +17,4 @@ t970-wifi-service-mount.patch
 t970-union-ro-create.patch
 t970-memory-outside.patch
 t970-union-statfs-fsid.patch
+t970-sheng-sd-personality.patch
