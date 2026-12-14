@@ -1,6 +1,6 @@
 # Status
 
-I keep this file as the build/flash record for the SM-T870 (gts7lwifi) UniXNU port. It is a host-side record only — nothing has been flashed by me.
+I keep this file as the build/flash record for the SM-T870 (gts7lwifi) UniXNU port. It records both host-side builds and verified on-device flashes; each round notes what I actually observed, and later rounds supersede earlier state.
 
 ## Build record (2026-12-12)
 
@@ -184,7 +184,7 @@ What I do **not** claim yet: an iPadOS desktop. The photo proves the handoff, no
 
 - I rebuilt the kernel with Probe-3 end to end (`UNIXNU_UEFI=/mnt/nvme2/gts7lwifi-work/mu-silicium`, `BUILD_RC:0`): kernel.macho 127352832 B, sha256 `3e8a5d5d…`; payload.img 536870912 B, sha256 `a39cda13…` (payload_kernel_sha256 `56b96359…`, adt `10522747…`, trust_cache `7416ca4f…`). Deployed to the ESP (`sda36`) via the push + on-device `dd` path; full-region SHA-256 matches the host.
 - Boot verdict from the pulled BootLog (`/tmp/opencode/bootlog-probe3boot1/`): every crash row now carries live PF evidence — `x0=0`, `slot=0x20296dac0`, `desc=0,1a4665338,0`, `ctrl=0x20296f7f0` — but all P3 fields are zero (`vE1=vE2=vW=0`, `seq=0`, empty ring) despite `installs=12, installed=1`. The hardware breakpoints never fired. Slot and descriptor are healthy at crash time, so the fault is inside the init gates, unreachable by the current probe. `backboardd` still never starts; DISPLAY stays `owned=0`.
-- A Probe-4 redesign analysis was started (why the HW breakpoints did not fire; software-breakpoint and backtrace alternatives). It produced no report before this checkpoint; the questions are recorded in [`HANDOFF.md`](../HANDOFF.md) for the next session. No fallback patch is applied yet.
+- A Probe-4 redesign analysis was started (why the HW breakpoints did not fire; software-breakpoint and backtrace alternatives). It produced no report before this checkpoint; the questions are recorded in `HANDOFF.md` (kept outside this repository in my work directory) for the next session. No fallback patch is applied yet.
 - tzfix14 (locale `.GlobalPreferences.plist` seed, 360 entries, image sha256 `ff073216…`) is built but **not deployed** — it is bundled with the next boot so the result reads cleanly.
 
 ### Partition layout (SHNGROOT, as verified on device)
@@ -204,9 +204,10 @@ Stock `userdata` (`sda35`) is untouched.
 
 - I stopped device testing for this checkpoint. The tablet is not attached
   (`adb devices` empty) and the running analysis produced no report, so I
-  recorded the full state in [`HANDOFF.md`](../HANDOFF.md): what boots, what
-  loops, the Probe-3 evidence (`PF x0=0`, slot `0x20296dac0`, `seq=0`), the
-  deploy path, and the exact next steps for a new session.
+  recorded the full state in `HANDOFF.md` (kept outside this repository):
+  what boots, what loops, the Probe-3 evidence (`PF x0=0`, slot
+  `0x20296dac0`, `seq=0`), the deploy path, and the exact next steps for a
+  new session.
 - Documentation pass: `docs/STATUS.md` Rounds 16–18, `README.md` state
   section, `HANDOFF.md` (new). Context7-verified `read-boot-log.py` API use
   (`struct.pack`/`unpack`, `argparse`) — no code change needed.
@@ -218,3 +219,34 @@ Stock `userdata` (`sda35`) is untouched.
   `apfs-writer` to push to, and the `mu-silicium-gts7lwifi` fork needs a
   three-way decision (local HEAD `0842714` vs fork `5946f733`) before any
   push.
+
+### Round 19 — Boot 9 HID halt localized; Android restored; static work (2026-12-15)
+
+- Boot 8 (old kernel `14970f95…`) ran about 182 seconds. After the HID
+  probe logged `creating interfaces`, IOHIDInterface and IOHIDEventDriver
+  started, touch and UFS mounted, and launchd reached LIVE. The remaining
+  crash loop is `containermanagerd` (240 crash rows), with `backboardd`
+  absent and DISPLAY `owned=0`.
+- I built and deployed the SetFreq kernel (`A650GmuSetFreq` added to
+  `kits/pipa/A650Gmu.c/.h`, sha `3024fdf4…`) using adb push plus on-device
+  `dd` and full-region on-device SHA readback. Boot 9 stopped after about
+  24.75 seconds. The earlier "cpu 7 online" interpretation was a log-reading
+  artifact: msgbuf shows the kernel reached the late display/HID probe and
+  logged `NativeHidInput:... start` and `[ElementContainer] Report ID: 3
+  input:496 output:8 feature:8`, then never logged `creating interfaces`.
+- The D-1 kernel (`7f61baad…`, Boot 3 and Boot 4) stopped at the same HID
+  point. Boot 4 had all CPUs online and still stopped there, so the
+  CPU-online/SMP wall is not the root cause. The next task is host-side
+  analysis of the original `IOHIDDevice::start` path in the linked kernel
+  (slot 86 `0xfffffff004ad98ec`, after the ElementContainer walk and before
+  `creating interfaces` at xref `0xfffffff004ade8fc`), then one fix and one
+  boot variable at a time.
+- Before working statically I restored the tablet's Android boot image from
+  the binary-safe backup, verifying the full-region on-device readback SHA
+  against the backup. The ESP still holds the SetFreq kernel. No device
+  writes, flashes, or reboots were made during the static hygiene pass.
+- I cleaned up the working repositories: committed and pushed the device
+  repository changes plus this status; published the board changes to the
+  `UniXNU` and `apfs-writer` forks; and refreshed the `mu-silicium-gts7lwifi`
+  patch-set snapshot with the RAM log ring and `RamLogDumpDxe`. Working
+  notes remain outside all repositories.

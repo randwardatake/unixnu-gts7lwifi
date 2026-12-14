@@ -14,7 +14,7 @@ carries over; the board-specific parts — Novatek touch, NT36523 panel,
 the portrait framebuffer, the DRAM window — are mine to verify on
 hardware, one boot at a time.
 
-## Where I am (2026-12-14)
+## Where I am (2026-12-15)
 
 Honest state, no claims beyond what I have seen on the panel:
 
@@ -29,25 +29,38 @@ Honest state, no claims beyond what I have seen on the panel:
   DarwinBoot: the loader validates its inputs (kernel at
   `0xC007C000`, args window `0x28000000` bytes at `0xCA070000`, video
   `0x9C000000` 1600×2560) and branches to the kernel entry.
-- **launchd reaches LIVE.** tzinit, usermanagerd, cryptexd and keybagd
-  all came up clean once the sealed Data image carried the directory
-  skeleton they need (`/var/keybags/`, `/var/run/`, the tzfix10–13
-  lineage in [`docs/STATUS.md`](docs/STATUS.md)). SpringBoard starts
-  and parks; the panel shows the LIVE boot-progress text.
+- **The old kernel reached launchd LIVE.** In Boot 8 the old kernel
+  (`14970f95…`) ran for about 182 seconds: tzinit, usermanagerd,
+  cryptexd and keybagd came up clean once the sealed Data image carried
+  the directory skeleton they need (`/var/keybags/`, `/var/run/`, the
+  tzfix10–13 lineage in [`docs/STATUS.md`](docs/STATUS.md)).
+  SpringBoard starts and parks; the panel shows the LIVE boot-progress
+  text.
 - **One daemon still loops.** `containermanagerd` (user + system)
   faults at pref `0x187ec227c` in a CFRunLoopSource validator that
   dereferences `[obj+0x10]` without a NULL check. The chained-fixup
   slot and its descriptor are healthy at crash time (Probe-2/Probe-3
   evidence), so the failure is inside the CF init gates; my
   hardware-breakpoint probe never fired, and a Probe-4 redesign is
-  being worked out. `backboardd` never starts while this loops. I do
-  not claim an iPadOS desktop yet.
+  being worked out. `backboardd` never starts while this loops, and
+  DISPLAY stays `owned=0`. I do not claim an iPadOS desktop yet.
+- **Newer kernels halt earlier in HID probing.** The D-1 kernel
+  (`7f61baad…`) and the SetFreq kernel (`3024fdf4…`, old kernel plus
+  `A650GmuSetFreq`) both stop inside the `NativeHidInput` late probe,
+  in the original `IOHIDDevice::start` after the
+  `[ElementContainer] Report ID: 3` line and before
+  `creating interfaces`. Boot 4 had all CPUs online and still stopped
+  at the same place, so this is not the CPU-online wall I first
+  suspected. I am tracing this path host-side before the next boot.
+- **The tablet is back on Android for now.** I restored its boot image
+  from the binary-safe backup and verified it against the backup hash
+  before working statically.
 - **Build and flash record:** I keep it in [`docs/STATUS.md`](docs/STATUS.md)
   — image hashes, the decisions behind the firmware layout, and every
   boot result I have observed, in order.
-- **Session handoff:** [`HANDOFF.md`](HANDOFF.md) — the current state of
-  the port, the exact next steps, and the working-repo inventory, written
-  for picking this up in a fresh session.
+- **Session handoff:** the working notes are named `HANDOFF.md` and
+  live outside this repository in my work directory; agent/working
+  notes are deliberately not committed here.
 
 ## What is in this repository
 
