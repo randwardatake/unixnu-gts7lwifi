@@ -238,6 +238,17 @@ text_fixups = [
   "dyld_shared_cache_arm64.03,28d6ae4,490932b028013b39fd7bc1a8,490932b03f013b39fd7bc1a8",
   "dyld_shared_cache_arm64.03,28d7b7c,4809329000813b39fd7bc1a8,480932901f813b39fd7bc1a8",
   "dyld_shared_cache_arm64.03,28d7ce0,2900805209c12339c0035fd6,290080521fc12339c0035fd6",
+  # Boot16 SW-BRK probes (BootFaultProbe.c imm16 dispatch 0x9001..0x9004).
+  # Originals verified byte-exact vs tz-analysis/dyld/dyld_shared_cache_arm64.03;
+  # brk word = 0xd4200000|(imm<<5) little-endian. CALLER emulates the replaced adrp.
+  "dyld_shared_cache_arm64.03,11a16c8,800100b5,200032d4",
+  "dyld_shared_cache_arm64.03,11a1824,6c5e0054,400032d4",
+  "dyld_shared_cache_arm64.03,1122f98,880000b5,600032d4",
+  "dyld_shared_cache_arm64.03,2078a4,35c53690,800032d4",
+  # Boot20 SpringBoard BaseBoardUI gate probes (imm16 0x9010/0x9011; .11 verified byte-exact).
+  # SP1 cbz x8,#+0x10c at VA 0x1a42144ac; SP2 tbz w24,#0,#+0xd4 at VA 0x1a42144ec.
+  "dyld_shared_cache_arm64.11,45304ac,680800b4,000232d4",
+  "dyld_shared_cache_arm64.11,45304ec,b8060036,200232d4",
 ]
 
 [payload.adt]

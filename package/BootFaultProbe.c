@@ -38,19 +38,36 @@ extern kern_return_t task_get_state(task_t, int, thread_state_t, mach_msg_type_n
 // snapshotted before emulation; the oldest entry is overwritten and installs
 // never clear the ring); the user-memory reads happen later, outside the
 // trap and outside the lock, on the exit path in probe3_collect().
+/* Boot16: software BRK probes via cs_text_fixup (board.toml). HW-BP programming
+ * (PROBE3/4/5) is dead on Kryo (Boot15: bcr0=1, seq=0); trap path identical via
+ * handle_breakpoint -> boot_progress_user_breakpoint (sleh.c hook first).
+ * Dispatch on BRK imm16 (esr & 0xFFFF), never on slide: patched .03 pages run
+ * in EVERY process, so emulation is unconditional, recording name-gated. */
 #define PROBE3_CPU_BREAKPOINTS 3
 #define PROBE3_RING 16
-enum { P3_E1 = 0, P3_E2, P3_WRAP, P3_SLOT_COUNT };
+#define BRK_E1 0x9001
+#define BRK_E2 0x9002
+#define BRK_WRAP 0x9003
+#define BRK_CALL 0x9004
+#define BRK_SP1 0x9010
+#define BRK_SP2 0x9011
+enum { P3_E1 = 0, P3_E2, P3_WRAP, P3_CALL, P3_SP1, P3_SP2, P3_SLOT_COUNT };
 static const uint64_t probe3_site[P3_SLOT_COUNT] = {
  0x187f4d6c8ULL, /* E1: cbnz x0,#0x187f4d6f8 (x0 = conversion result) */
  0x187f4d824ULL, /* E2: b.gt #0x187f4e3f0 (taken iff x0==0 or (int32) w8 > 0) */
  0x187ecef98ULL, /* WRAP: cbnz x8,#0x187ecefa8 (x8 = [x19+0x10], x19 = formatter obj) */
+ 0x186fb38a4ULL, /* CALL: adrp x21,... (x0 = CFDateFormatterCreate return) */
+ 0x1a42144acULL, /* SP1: cbz x8,#0x1a42145b8 (x8=[x20+0x18], SpringBoard cache gate) */
+ 0x1a42144ecULL, /* SP2: tbz w24,#0,#0x1a42145c0 (w24=helper 0x1a4238360 return) */
 };
 struct probe3_hit {
  unsigned valid,collected,tag,seq;
- uint64_t pc_off,slide,lr_off,sp,fp,cpsr,x0,x8,x19,x20,x22,x24;
+ uint64_t pc_off,slide,lr_off,sp,fp,cpsr,x0,x8,x19,x20,x21,x22,x24;
  uint32_t err32;
  uint64_t obj10,obj58,slot;
+ uint32_t insn;       /* live readback of patched word at this pc (collect time) */
+ char locale[40];     /* E1/E2: ASCII at x19+0xc10 */
+ uint16_t tzname[8];  /* E2: first UTF-16 units at x19+0x610 */
  int pid;
  char name[16];
 };
@@ -65,7 +82,7 @@ static uint64_t probe5_hw_bcr,probe5_hw_bvr,probe5_hw_mdscr,probe5_hw_oslsr,prob
 static unsigned probe5_hw_el,probe5_hw_valid;
 static unsigned probe4_stash_pairs,probe4_stash_r1,probe4_stash_r2;
 static char probe3_log[4096];
-static const char *const probe3_tag[P3_SLOT_COUNT] = {"E1","E2","WRAP"};
+static const char *const probe3_tag[P3_SLOT_COUNT] = {"E1","E2","WRAP","CALL","SP1","SP2"};
 /* PROBE4: the per-task slide cache is -1 at exec-signature install time
  * (see header comment). Read the region's own slide, set by the first
  * dyld map_file, which is valid by then. The per-task cache remains the
@@ -84,6 +101,14 @@ static unsigned probe4_pairs(void) {
  return d?d->num_breakpoint_pairs:0;
 }
 static void probe3_record(unsigned tag,arm_saved_state_t *state,uint64_t pc_off) {
+ /* Boot16: patched .03 pages execute in all processes. Record only for
+  * containermanagerd* (install-trigger name, BootProgress.c:971). name[16]
+  * truncates both to "containermanager", so compare 15 chars. Emulation in
+  * the caller stays unconditional. No user-memory access in trap context. */
+ char pname[16];proc_selfname(pname,sizeof(pname));pname[sizeof(pname)-1]=0;
+ if(tag==P3_SP1 || tag==P3_SP2) {
+  if(strncmp(pname,"SpringBoard",11))return;
+ } else if(strncmp(pname,"containermanagerd",15))return;
  struct probe3_hit snap={0};
  uint64_t slide=probe4_slide();
  snap.tag=tag;snap.pc_off=pc_off;snap.slide=slide;
@@ -91,7 +116,7 @@ static void probe3_record(unsigned tag,arm_saved_state_t *state,uint64_t pc_off)
  snap.sp=(uint64_t)get_saved_state_sp(state);snap.fp=(uint64_t)get_saved_state_fp(state);
  snap.cpsr=(uint64_t)get_saved_state_cpsr(state);
  snap.x0=(uint64_t)get_saved_state_reg(state,0);snap.x8=(uint64_t)get_saved_state_reg(state,8);
- snap.x19=(uint64_t)get_saved_state_reg(state,19);
+ snap.x19=(uint64_t)get_saved_state_reg(state,19);snap.x21=(uint64_t)get_saved_state_reg(state,21);
  snap.x20=(uint64_t)get_saved_state_reg(state,20);snap.x22=(uint64_t)get_saved_state_reg(state,22);
  snap.x24=(uint64_t)get_saved_state_reg(state,24);
  snap.pid=proc_selfpid();proc_selfname(snap.name,sizeof(snap.name));
@@ -104,6 +129,16 @@ static void probe3_record(unsigned tag,arm_saved_state_t *state,uint64_t pc_off)
  __atomic_store_n(&probe3_lock,0,__ATOMIC_RELEASE);
 }
 void boot_progress_probe2_install(void) {
+ /* Boot16: keep counters/snapshot point, stop programming HW BPs. BRKs are
+  * already live in text (applied at page-in by cs_text_fixup_page); nothing
+  * to install per-process. Boot15 HW path below is dead (return keeps it
+  * compiled but unreachable; delete in cleanup once Boot16 confirms). */
+ __atomic_fetch_add(&probe3_installs,1,__ATOMIC_RELAXED);
+ __atomic_store_n(&probe3_installed,1,__ATOMIC_RELAXED);
+ probe4_stash_slide=probe4_slide();probe4_stash_pairs=probe4_pairs();
+ probe4_stash_r1=0;probe4_stash_r2=0;probe4_stash_bvr0=0;probe4_stash_bcr0=0;
+ probe4_stash_cache=(uint64_t)current_task()->task_shared_region_slide;
+ return;
  /* PROBE4: sr_slide, not the per-task cache (still -1 at this hook). */
  uint64_t slide=probe4_slide();
  if(!slide)return;
@@ -158,27 +193,47 @@ void boot_progress_probe2_install(void) {
 static void probe3_collect(void) {
  int self=proc_selfpid();
  for(unsigned i=0;i<PROBE3_RING;++i) {
-  uint64_t fp=0,x19=0,slide=0;unsigned seq=0;int hit_pid=0;unsigned valid=0,collected=0;
+  uint64_t x19=0,x20=0,x21=0,slide=0,pc=0;unsigned seq=0,tag=0;int hit_pid=0;unsigned valid=0,collected=0;
   if(__atomic_exchange_n(&probe3_lock,1,__ATOMIC_ACQUIRE))return;
   valid=probe3_ring[i].valid;collected=probe3_ring[i].collected;hit_pid=probe3_ring[i].pid;
-  seq=probe3_ring[i].seq;fp=probe3_ring[i].fp;x19=probe3_ring[i].x19;slide=probe3_ring[i].slide;
+  seq=probe3_ring[i].seq;tag=probe3_ring[i].tag;
+  x19=probe3_ring[i].x19;x20=probe3_ring[i].x20;x21=probe3_ring[i].x21;slide=probe3_ring[i].slide;
+  pc=probe3_ring[i].slide+probe3_ring[i].pc_off;
   __atomic_store_n(&probe3_lock,0,__ATOMIC_RELEASE);
   /* Only entries of the current process: copyin reads the current task. */
   if(!valid || collected || hit_pid!=self)continue;
-  uint32_t err32=0;uint64_t obj10=0,obj58=0,slotv=0;
-  (void)copyin((user_addr_t)(fp+0xc),&err32,sizeof(err32));
-  /* WRAP: x19 is the formatter object (set by alloc at 0x187eceea8); at E1/E2
-   * x19 is the sp frame base, so these reads are harmless garbage there.
-   * obj10 should match x8 at WRAP (x8 was loaded from [x19+0x10]) while the
-   * object memory is still intact at collect time. */
+  uint32_t err32=0,insn=0;uint64_t obj10=0,obj58=0,slotv=0,tzobj=0;
+  char locale[40]={0};uint16_t tzname[8]={0};
+  /* Boot16 ground truth: live insn word at hit pc. BRK word is
+   * 0xd4200000|(0x900n<<5); original branch here = fixup never fired
+   * (Boot15 applied=0 anomaly made visible on-device). */
+  (void)copyin((user_addr_t)pc,&insn,sizeof(insn));
+  if(tag==P3_E2) {
+   /* FIX (was fp+0xc garbage): ICU status at [x19+0xc] (str wzr,[x19,#0xc]
+    * 0x187f4d7f8; ldr w8,[x19,#0xc] 0x187f4d818). x19=frame base at E1/E2. */
+   (void)copyin((user_addr_t)(x19+0xc),&err32,sizeof(err32));
+   (void)copyin((user_addr_t)(x19+0xc10),locale,sizeof(locale)-1);
+   (void)copyin((user_addr_t)(x19+0x610),tzname,sizeof(tzname));
+   /* x20 is self at E2: true tz object at [x20+0x58]. */
+   (void)copyin((user_addr_t)(x20+0x58),&obj58,sizeof(obj58));
+  } else if(tag==P3_E1) {
+   /* x21 = self+0x58 (pre-indexed ldr 0x187f4d6b8): tz object is [x21]. */
+   (void)copyin((user_addr_t)x21,&tzobj,sizeof(tzobj));obj58=tzobj;
+   (void)copyin((user_addr_t)(x19+0xc10),locale,sizeof(locale)-1);
+  }
+  /* WRAP: x19 is formatter object; obj10 should match x8 there. At E1/E2
+   * x19 is frame base, so obj10/obj58 from x19 are harmless; E2 obj58 was
+   * already overwritten from [x20+0x58] above, E1 obj58 from [x21]. */
   (void)copyin((user_addr_t)(x19+0x10),&obj10,sizeof(obj10));
-  (void)copyin((user_addr_t)(x19+0x58),&obj58,sizeof(obj58));
+  if(tag==P3_WRAP || tag==P3_CALL)(void)copyin((user_addr_t)(x19+0x58),&obj58,sizeof(obj58));
   (void)copyin((user_addr_t)(slide+0x1e66e9320ULL),&slotv,sizeof(slotv));
   if(__atomic_exchange_n(&probe3_lock,1,__ATOMIC_ACQUIRE))return;
   for(unsigned j=0;j<PROBE3_RING;++j) {
    struct probe3_hit *h=&probe3_ring[j];
    if(h->valid && !h->collected && h->seq==seq && h->pid==self) {
-    h->err32=err32;h->obj10=obj10;h->obj58=obj58;h->slot=slotv;h->collected=1;break;
+    h->err32=err32;h->insn=insn;h->obj10=obj10;h->obj58=obj58;h->slot=slotv;
+    memcpy(h->locale,locale,sizeof(locale));memcpy(h->tzname,tzname,sizeof(tzname));
+    h->collected=1;break;
    }
   }
   __atomic_store_n(&probe3_lock,0,__ATOMIC_RELEASE);
@@ -215,10 +270,12 @@ size_t boot_progress_probe2_rows(char *out,size_t cap) {
   for(unsigned i=0;i<PROBE3_RING;++i)if(probe3_ring[i].valid && probe3_ring[i].seq==want) {h=&probe3_ring[i];break;}
   if(!h || h->tag>=P3_SLOT_COUNT)continue;
   r=snprintf(probe3_log+used,sizeof(probe3_log)-used,
-   "P3 %s pid=%d name=%s pc=+%llx lr=+%llx x0=%llx x8=%llx x19=%llx x22=%llx err=%x obj10=%llx obj58=%llx slot=%llx\n",
+   "P3 %s pid=%d name=%s pc=+%llx lr=+%llx x0=%llx x8=%llx x19=%llx x20=%llx x21=%llx x22=%llx x24=%llx err=%x obj10=%llx obj58=%llx slot=%llx insn=%x loc=%.24s tz=%04x%04x%04x%04x\n",
    probe3_tag[h->tag],h->pid,h->name,(unsigned long long)h->pc_off,(unsigned long long)h->lr_off,
-   (unsigned long long)h->x0,(unsigned long long)h->x8,(unsigned long long)h->x19,(unsigned long long)h->x22,
-   h->err32,(unsigned long long)h->obj10,(unsigned long long)h->obj58,(unsigned long long)h->slot);
+   (unsigned long long)h->x0,(unsigned long long)h->x8,(unsigned long long)h->x19,
+   (unsigned long long)h->x20,(unsigned long long)h->x21,(unsigned long long)h->x22,(unsigned long long)h->x24,
+   h->err32,(unsigned long long)h->obj10,(unsigned long long)h->obj58,(unsigned long long)h->slot,
+   h->insn,h->locale,h->tzname[0],h->tzname[1],h->tzname[2],h->tzname[3]);
   if(r<0)break;
   if((unsigned long)r>=sizeof(probe3_log)-used) {used=sizeof(probe3_log)-1;break;}
   used+=(unsigned long)r;
@@ -256,16 +313,52 @@ static void capture_exception(void *saved,unsigned esr,uint64_t far) {
 
 int boot_progress_user_breakpoint(void *saved,unsigned esr) {
  arm_saved_state_t *state=saved;
- uint64_t slide=probe4_slide();
+ /* Boot16: dispatch on BRK imm16 first (ISS_BRK_COMMENT = esr & 0xFFFF).
+  * Slide-free, process-independent: patched .03 pages run in every process,
+  * so emulation is unconditional; probe3_record gates recording. Legacy
+  * HW-BP pc/slide matching kept below only as fallback for non-Boot16 brks. */
  uint64_t pc=(uint64_t)get_saved_state_pc(state);
+ unsigned imm=(unsigned)(esr & 0xFFFF);
+ int32_t delta=4;unsigned tag=0;int known=1;
+ uint64_t slide=probe4_slide();
+ switch(imm) {
+ case BRK_E1: /* cbnz x0,#0x187f4d6f8 at 0x187f4d6c8 */
+  tag=P3_E1;if(get_saved_state_reg(state,0))delta=(int32_t)(0x187f4d6f8ULL-0x187f4d6c8ULL);break;
+ case BRK_E2: /* b.gt #0x187f4e3f0 at 0x187f4d824; taken iff x0==0 or (int32)w8>0 (0xbcc) */
+  tag=P3_E2;
+  if(get_saved_state_reg(state,0)==0 || (int32_t)(uint32_t)get_saved_state_reg(state,8)>0)
+   delta=(int32_t)(0x187f4e3f0ULL-0x187f4d824ULL);
+  break;
+ case BRK_WRAP: /* cbnz x8,#0x187ecefa8 at 0x187ecef98 */
+  tag=P3_WRAP;if(get_saved_state_reg(state,8))delta=(int32_t)(0x187ecefa8ULL-0x187ecef98ULL);break;
+ case BRK_CALL: /* adrp x21,#0x1f4857000 at 0x186fb38a4: EMULATE, do not skip.
+   * Next insns add x21,x21,#0x6a4 / ldpsw [x21,#4] consume it. x0 = CF return. */
+  tag=P3_CALL;
+  set_user_saved_state_reg(state,21,(register_t)((pc & ~0xfffULL)+(0x6d8a4ULL<<12)));
+  break;
+ case BRK_SP1: /* cbz x8,#0x1a42145b8 at 0x1a42144ac (SpringBoard) */
+  tag=P3_SP1;
+  if(get_saved_state_reg(state,8)==0)delta=(int32_t)(0x1a42145b8ULL-0x1a42144acULL);
+  break;
+ case BRK_SP2: /* tbz w24,#0,#0x1a42145c0 at 0x1a42144ec (SpringBoard) */
+  tag=P3_SP2;
+  if((get_saved_state_reg(state,24)&1)==0)delta=(int32_t)(0x1a42145c0ULL-0x1a42144ecULL);
+  break;
+ default: known=0;break;
+ }
+ if(known) {
+  uint64_t off=slide && pc>=slide ? pc-slide : probe3_site[tag];
+  probe3_record(tag,state,off);
+  add_user_saved_state_pc(state,delta);
+  return 1;
+ }
+ /* Fallback: legacy HW-breakpoint match (pc-slide), Boot15 behaviour. */
  if(slide && pc>slide) {
-  uint64_t off=pc-slide;
-  unsigned slot=0;
-  uint64_t target=0;
-  int matched=1;
+  uint64_t off=pc-slide;unsigned slot=0;uint64_t target=0;int matched=1;
   if(off==0x187f4d6c8ULL) {slot=P3_E1; if(get_saved_state_reg(state,0)) target=0x187f4d6f8ULL;}
   else if(off==0x187f4d824ULL) {slot=P3_E2; uint64_t x0v=(uint64_t)get_saved_state_reg(state,0); uint32_t w8=(uint32_t)get_saved_state_reg(state,8); if(x0v==0 || (int32_t)w8>0) target=0x187f4e3f0ULL;}
   else if(off==0x187ecef98ULL) {slot=P3_WRAP; if(get_saved_state_reg(state,8)) target=0x187ecefa8ULL;}
+  else if(off==0x186fb38a4ULL) {slot=P3_CALL; set_user_saved_state_reg(state,21,(register_t)((pc & ~0xfffULL)+(0x6d8a4ULL<<12)));}
   else matched=0;
   if(matched) {
    probe3_record(slot,state,off);
@@ -316,24 +409,28 @@ void boot_progress_exit_fault(int pid,unsigned signal,char *out,unsigned long ca
    f.x[0],slot,e0,desc[0],desc[1],desc[2],e1,ctrl,e2);
  }
  if(f.valid && pid==proc_selfpid() && n+280<capacity) {
-  uint64_t e1x0=0,e2x0=0,wx8=0,wobj10=0,wobj58=0;uint32_t e2err=0;
-  unsigned pins=0,pinst=0,pseq=0,ve1=0,ve2=0,vw=0;
+  uint64_t e1x0=0,e1tz=0,e2x0=0,wx8=0,wobj10=0,wobj58=0,callx0=0;
+  uint32_t e2err=0,e1insn=0,e2insn=0,winsn=0,cinsn=0;char e2loc[40]={0};
+  unsigned pins=0,pinst=0,pseq=0,ve1=0,ve2=0,vw=0,vc=0;
   if(!__atomic_exchange_n(&probe3_lock,1,__ATOMIC_ACQUIRE)) {
    pins=probe3_installs;pinst=probe3_installed;pseq=probe3_seq;
-   /* Latest hit per tag for THIS pid: largest seq wins. */
-   unsigned best1=0,best2=0,bestw=0;
+   /* Latest hit per tag for THIS pid: largest seq wins. insn readbacks are
+    * on-device proof the fixups fired (or not); PF line survived Boot15. */
+   unsigned best1=0,best2=0,bestw=0,bestc=0;
    for(unsigned i=0;i<PROBE3_RING;++i) {
     struct probe3_hit *h=&probe3_ring[i];
     if(!h->valid || h->pid!=pid)continue;
-    if(h->tag==P3_E1 && h->seq>best1) {best1=h->seq;ve1=1;e1x0=h->x0;}
-    else if(h->tag==P3_E2 && h->seq>best2) {best2=h->seq;ve2=1;e2x0=h->x0;e2err=h->err32;}
-    else if(h->tag==P3_WRAP && h->seq>bestw) {bestw=h->seq;vw=1;wx8=h->x8;wobj10=h->obj10;wobj58=h->obj58;}
+    if(h->tag==P3_E1 && h->seq>best1) {best1=h->seq;ve1=1;e1x0=h->x0;e1tz=h->obj58;e1insn=h->insn;}
+    else if(h->tag==P3_E2 && h->seq>best2) {best2=h->seq;ve2=1;e2x0=h->x0;e2err=h->err32;e2insn=h->insn;memcpy(e2loc,h->locale,sizeof(e2loc));}
+    else if(h->tag==P3_WRAP && h->seq>bestw) {bestw=h->seq;vw=1;wx8=h->x8;wobj10=h->obj10;wobj58=h->obj58;winsn=h->insn;}
+    else if(h->tag==P3_CALL && h->seq>bestc) {bestc=h->seq;vc=1;callx0=h->x0;cinsn=h->insn;}
    }
    __atomic_store_n(&probe3_lock,0,__ATOMIC_RELEASE);
   }
-  n+=snprintf(out+n,capacity-n," PF P3 vE1=%u/%d vE2=%u/%d vW=%u/%d seq=%u inst=%u/%u E1x0=%llx E2x0=%llx e2err=%x Wx8=%llx obj10=%llx obj58=%llx",
-   ve1,(int)ve1,ve2,(int)ve2,vw,(int)vw,pseq,pins,pinst,(unsigned long long)e1x0,(unsigned long long)e2x0,e2err,
-   (unsigned long long)wx8,(unsigned long long)wobj10,(unsigned long long)wobj58);
+  n+=snprintf(out+n,capacity-n," PF P3 vE1=%u/%d vE2=%u/%d vW=%u/%d vC=%u/%d seq=%u inst=%u/%u E1x0=%llx E1tz=%llx E2x0=%llx e2err=%x Wx8=%llx obj10=%llx obj58=%llx Cx0=%llx insnE1=%x E2=%x W=%x C=%x e2loc=%.20s",
+   ve1,(int)ve1,ve2,(int)ve2,vw,(int)vw,vc,(int)vc,pseq,pins,pinst,(unsigned long long)e1x0,(unsigned long long)e1tz,(unsigned long long)e2x0,e2err,
+   (unsigned long long)wx8,(unsigned long long)wobj10,(unsigned long long)wobj58,(unsigned long long)callx0,
+   e1insn,e2insn,winsn,cinsn,e2loc);
  }
  if(pid==proc_selfpid()) {
   uint64_t frame=f.fp;
