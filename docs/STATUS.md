@@ -401,3 +401,30 @@ Stock `userdata` (`sda35`) is untouched.
 - On-device live shell debugging is now an explicit working rule (handoff):
   use the XNU USB `gts7sh` shell for crash-log/path/service probes alongside
   serial and BootLog.
+
+### Session record — Boot46 failure and host script consolidation (2026-12-17)
+
+- I kept the verified pre-Boot46 Data backup at
+  `/mnt/vaultSECDISK/gts7lwifi-boot46-pre-data-20261217/data-pre-boot46.img`
+  (24,977,080,320 bytes, SHA-256 `7554b82f…0340ccb0`).  A full
+  ContainerBuilder rebuild (`data-boot46-mad.img`, 12791 entries, SHA-256
+  `a0e6c7f2…2dbfad8`) passed the on-device full-region readback but hung XNU
+  early: the USB serial log stopped after 50 bytes and never reached a shell.
+  The rebuild had dropped other Data volumes/snapshots, sockets and xattrs, so
+  full Data rebuilds are now banned.
+- I restored the backup and verified the on-device Data SHA-256 again
+  (`7554b82f…0340ccb0`).  Boot47 with that restored Data booted to the USB
+  shell and confirmed `/private/var/mobile/Library/mad` is still absent; I then
+  restored the four runtime-changed chunks and re-verified the full backup
+  hash.
+- Extracted `mobileactivationd` logs show the actual migration gate:
+  `Upgrade from  () to 21H461 (17.7.11) detected` followed by sydro keychain /
+  certificate copy error 5.  The next single variable is a minimal six-block
+  in-place APFS patch adding `mobile/Library/mad/data_ark.plist` with matching
+  `BuildVersion=21H461` and `ProductVersion=17.7.11` (no full image rewrite).
+- I moved the verified host methods into `scripts/host/`:
+  `build_xnu_payload.sh`, `build_xnu_esp.py`, `deploy_esp.sh`,
+  `deploy_data_chunks.sh`, `backup_data_chunks.sh`, `xnu_session_ctl.py`, and
+  `README.md`.  They keep runtime logs/sockets outside the repo, require
+  recovery for every write, refuse `sda35`, and finish every write with an
+  on-device full-region SHA-256 check.
