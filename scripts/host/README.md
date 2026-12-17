@@ -33,6 +33,38 @@ UNIXNU_UEFI=/mnt/nvme2/gts7lwifi-work/mu-silicium \
 `reset-recovery=1`); `debug=0x8` is not in `board.toml` and must be passed
 explicitly.
 
+## Block deltas and boot cycles
+
+`apply_block_delta.sh` writes only the patched 4 KiB blocks from a TSV manifest
+to Data (`sda37`) instead of transferring the whole 24 GiB image.  It pushes
+each block, checks the pushed copy, refuses to write unless the on-device block
+still matches the manifest source SHA-256, then proves every written block and
+the full Data region on the device.
+
+```
+./apply_block_delta.sh \
+  --manifest /mnt/nvme2/gts7lwifi-work/patches/boot48-mad-delta-v2/manifest.tsv \
+  --expected-full-sha256 <expected full-region SHA-256>
+```
+
+The generated manifest has five columns
+`seq block_index source_sha256 patched_sha256 dd_seek_block`; the patched
+4 KiB block files live next to it as `<seq>_<block_index>.bin`.
+`block_index` is relative to the Data region start (`--data-skip-mib`,
+default 8948), not to the sda37 start.  A four-column layout
+`block_index source_sha256 patched_file patched_sha256` is also accepted.
+
+`boot_cycle.py` drives one boot cycle with the existing session tools: it
+reboots recovery into XNU, waits for the USB tty and the shell prompt, runs a
+smoke command through the command FIFO, waits for the control socket to answer
+HELLO, and optionally reboots back to recovery.  It never writes Data or ESP.
+
+```
+./boot_cycle.py --prefix boot48run
+./boot_cycle.py --prefix boot48run --reboot-recovery
+./boot_cycle.py --prefix boot48run --skip-reboot-from-recovery --no-launch
+```
+
 ## Verified hashes
 
 Boot44 (`images/boot44-resetmark-20261217/`):
