@@ -358,3 +358,46 @@ Stock `userdata` (`sda35`) is untouched.
   `mobileactivationd` still SIGTRAP-loops and SpringBoard still does not
   present a first frame; the next bring-up work is fixing that directory
   creation/UI blocker.
+
+### Session record — Boot45 MCM UUID container dirs (2026-12-17)
+
+- Boot44 live probe showed MCM resolves
+  `systemgroup.com.apple.mobileactivationd` to the UUID container
+  `83B39DBF-09DC-4D26-BADB-D4D81C169317`, which already had `Library/ucrt`
+  but lacked `Library/dcrt` and `Library/internal`. The name-based path was
+  absent (an unregistered duplicate likely removed by MCM/dirs_cleaner).
+- Boot45 adds the five authoritative UUID paths (container root, `Library`,
+  `Library/ucrt`, `Library/dcrt`, `Library/internal`) to
+  `package/MobileActivationDirs.h` while preserving the 12 earlier paths
+  (17 total, still ordered parent-first, mode 0755). BootWatchdogPolicy now
+  records per-index mkdir/copyout errno in
+  `sheng_mobileactivation_dir_errno[]` / `sheng_mobileactivation_dir_first_fail`
+  and prints `sheng madir[%u]=%d` plus a summary line; behaviour on errors is
+  unchanged. Host test checks 17 entries, order and parents
+  (`PASS mobileactivation dirs (17 entries)`).
+- Boot45 artifacts live under
+  `/mnt/nvme2/gts7lwifi-work/images/boot45-uuid-dirs-20261217/`: raw kernel
+  `72f47c473d2d533f1ecb4ce53ebbb40a97d7964d34853b186ef7753b19b72215`,
+  processed kernel `295a82451cc7a3058627cb7a1306f1f8ca444adeb40008873781f81a21041d24`,
+  payload `d166140f40253796735001ca63afb51d33c13f81d084ab08a655eff3b3bfe595`,
+  ESP `1939d3f60f74164a3e5ce584abe52586ba7c71fb079059c3671d9831ffb9a633`.
+  The ESP was written to `sda36` and verified with on-device full-region
+  SHA-256 readback (`VERIFY_OK`).
+- Boot45 fresh XNU boot: live USB shell probes confirmed
+  `.../83B39DBF-.../Library/dcrt` and `Library/internal` now resolve
+  (`cd && pwd` succeeds); `/private/var/hardware/MobileActivation` still
+  exists; the unregistered name-based path remains ENOENT. However
+  `mobileactivationd` still repeats the identical SIGTRAP sig5 crash
+  (`PC==LR`, `Ef2000001`, constant `pc-bt1` delta `0x198704`, e2loc bt2
+  `0x1b69da228`; BootLog boot_id `0x25676b0f`, uptime 92s), and SpringBoard
+  still produces no frames. Creating the UUID dirs is therefore necessary
+  but not sufficient; the next single-variable target is activation
+  migration/data_ark state (see tzfix17 migration error 354 notes).
+- Boot45 runtime control `REBOOT` at 18:36:28 returned `queued`
+  (`session=4c46fee59868c71b`); recovery ADB returned at 18:37:02 (~34s).
+  BootLog `[reset]` line again showed `mark: 04608090 -> 77665502 rc=0 |
+  pon: ... spare 00 -> 02 want 02 rc=0 ok pon_rc=0`, confirming the early
+  reset-recovery mark survives the Boot45 rebuild.
+- On-device live shell debugging is now an explicit working rule (handoff):
+  use the XNU USB `gts7sh` shell for crash-log/path/service probes alongside
+  serial and BootLog.

@@ -15,6 +15,13 @@ static const char *const mobileactivation_dirs[] = {
  "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/ucrt",
  "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/dcrt",
  "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/internal",
+ // MCM resolves the group to its UUID container; Boot44 showed Library/ucrt
+ // present there but Library/dcrt and Library/internal missing.
+ "/private/var/containers/Shared/SystemGroup/83B39DBF-09DC-4D26-BADB-D4D81C169317",
+ "/private/var/containers/Shared/SystemGroup/83B39DBF-09DC-4D26-BADB-D4D81C169317/Library",
+ "/private/var/containers/Shared/SystemGroup/83B39DBF-09DC-4D26-BADB-D4D81C169317/Library/ucrt",
+ "/private/var/containers/Shared/SystemGroup/83B39DBF-09DC-4D26-BADB-D4D81C169317/Library/dcrt",
+ "/private/var/containers/Shared/SystemGroup/83B39DBF-09DC-4D26-BADB-D4D81C169317/Library/internal",
  "/private/var/containers/Data",
  "/private/var/containers/Data/System",
  "/private/var/hardware",

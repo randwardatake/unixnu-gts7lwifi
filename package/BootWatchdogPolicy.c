@@ -114,16 +114,33 @@ static int t970_motion_debug_log(proc_t p, uint64_t scratch) {
 // MobileActivation hardware directory, before launchd starts. Ordered parents
 // first; EEXIST is fine on a seeded Data volume. mkdir only: no deletion or
 // truncation of existing data.
+volatile int sheng_mobileactivation_dir_errno[MOBILEACTIVATION_DIR_COUNT];
+volatile int sheng_mobileactivation_dir_first_fail = -1;
 static int sheng_mobileactivation_dirs(proc_t p, uint64_t scratch) {
  int32_t result = 0;
  int error = 0;
+ int fail_idx = -1;
  for (unsigned i = 0; i < MOBILEACTIVATION_DIR_COUNT; ++i) {
-  if ((error = copyout(mobileactivation_dirs[i], scratch, strlen(mobileactivation_dirs[i]) + 1))) return error;
+  sheng_mobileactivation_dir_errno[i] = -1;
+  if ((error = copyout(mobileactivation_dirs[i], scratch, strlen(mobileactivation_dirs[i]) + 1))) {
+   sheng_mobileactivation_dir_errno[i] = error;
+   fail_idx = (int)i;
+   printf("sheng madir[%u]=%d copyout\n", i, error);
+   break;
+  }
   struct mkdir_args md = {.path = scratch, .mode = MOBILEACTIVATION_DIR_MODE};
   error = mkdir(p, &md, &result);
-  if (error && error != EEXIST) return error;
+  sheng_mobileactivation_dir_errno[i] = error;
+  printf("sheng madir[%u]=%d\n", i, error);
+  if (error && error != EEXIST) {
+   fail_idx = (int)i;
+   break;
+  }
+  error = 0;
  }
- return 0;
+ sheng_mobileactivation_dir_first_fail = fail_idx;
+ printf("sheng madir: n=%u first_fail=%d err=%d\n", (unsigned)MOBILEACTIVATION_DIR_COUNT, fail_idx, error);
+ return error;
 }
 
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
