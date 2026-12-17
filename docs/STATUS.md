@@ -428,3 +428,34 @@ Stock `userdata` (`sda35`) is untouched.
   `README.md`.  They keep runtime logs/sockets outside the repo, require
   recovery for every write, refuse `sda35`, and finish every write with an
   on-device full-region SHA-256 check.
+- Added `apply_block_delta.sh`, `boot_cycle.py`, and `xnu_logs.py` (with tests
+  in `test_xnu_logs.py`) to `scripts/host/`.  They automate block-delta deploys
+  with on-device SHA verification, recovery → XNU → shell/control health
+  cycles, and BootLog/session log archiving and parsing.
+
+### Session record — Boot48 in-place mad/data_ark patch (2026-12-17)
+
+- I audited the six-block in-place APFS patch and fixed three findings before
+  deployment: `data_ark.plist` uses decmpfs type 1 (uncompressed, 93-byte
+  payload) rather than unverified inline zlib; inode lookup keys use the
+  type-shifted `<Q` key; and the new drecs reuse a nonzero catalog timestamp.
+  A follow-up audit returned GO.
+- The patch tool in `apfs-writer` generated `boot48-mad-delta-v2` (six 4 KiB
+  blocks plus `manifest.tsv`) against the verified pre-Boot46 backup, with
+  expected patched Data SHA-256
+  `32820cbeffc9307adb8657c4ad2893247f6402c3e067e8e52c703ab7a6301a36`.
+- `apply_block_delta.sh` wrote the six blocks, verified each block, and matched
+  the on-device full-region readback (`DELTA_VERIFY_OK`).  `boot_cycle.py`
+  rebooted to XNU, confirmed the USB shell prompt `gts7sh:/#`, passed the FIFO
+  smoke command, and got control `HELLO`/`STATUS` OK.
+- Live shell probes on Boot48 confirmed `/private/var/mobile/Library/mad`
+  exists now, but
+  `/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd`
+  and its `Library/ucrt` remain ENOENT.  `mobileactivationd` still loops the
+  same SIGTRAP sig5 crash (`PC==LR`, `Ef2000001`), PerfPowerServices sig6
+  loops, and SpringBoard still presents no frame.  Creating mad/data_ark is
+  necessary but not sufficient; the open blocker is the SystemGroup container
+  path/activation state.
+- Control `REBOOT` returned recovery ADB in ~18 s; `xnu_logs.py collect`
+  archived logs and BootLog boot_id `0x256c65b7` (uptime 88 s, 45/509 slots,
+  reset mark PON ok) under `runs/boot48-mad-20261217/`.
