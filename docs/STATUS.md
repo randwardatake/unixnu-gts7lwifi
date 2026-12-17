@@ -318,3 +318,43 @@ Stock `userdata` (`sda35`) is untouched.
   rebuild is in progress; do not treat Boot43 as deployed.
   Reports, handoff notes and host-only measurements stay outside this
   repository.
+
+### Session record — Boot44 reset-recovery early mark (2026-12-17)
+
+- Boot43 (ESP sha256 `22ed25e6…`) integrated the control worker wiring and the
+  Boot42 mobileactivation dirs patch. Its first control `REBOOT` at 17:32
+  appeared to land in XNU, while its second at 17:49 reached recovery. The
+  BootLog from the recovered boot showed no early `[reset]` mark because
+  `BootLog.c` gated the early mark on `autoreset` + `reset-recovery=1`, and
+  Boot43's command line omitted both. Runtime `BootReset.c:do_reset()` writes
+  IMEM + PMON spare but its return/text is lost when the reset succeeds.
+- Boot44 decoupled the early mark from the deadline: `package/BootLog.c`
+  now runs `boot_reset_probe()` + `boot_reset_mark_recovery()` when
+  `reset-recovery=1` OR `autoreset` is present (no watchdog deadline unless
+  `autoreset` is set), and emits a serial `BRESET` row when the USB writer is
+  available. `board.toml` adds `reset-recovery=1` (no `autoreset`), keeping
+  kernel args at 974 bytes / 53 args (`debug=0x8`,
+  `gts7usb-shell=1`, `t970-wifi-svc=1`, `reset-recovery=1`).
+- Boot44 artifacts live under
+  `/mnt/nvme2/gts7lwifi-work/images/boot44-resetmark-20261217/`: raw kernel
+  `1094cb7543af5a206fb55bbb84cfc71befb2e1c7fe8e35d088603744ae7ccf98`,
+  processed kernel `9faafec7cd4a2a5623c9a87152d2ac83df0c030f446ede2820d905300998cb9f`,
+  payload `27ad2593d40948e2dd01e6ef2a106d66625a5fc5b90d754a44187a390505f49c`,
+  ESP `a4c6ac4a31f4bd46f55b24f1866eb5ecfa054cc460f98b35386bd4acdcfb69ca`.
+  The ESP was written to `sda36` and verified with on-device full-region
+  SHA-256 readback.
+- Two fresh Boot44 runs were tested. Both BootLogs showed the early mark
+  with `pon_rc=0` (trial 1 boot_id `0x264c272d`: `05660090 -> 77665502`;
+  trial 2 boot_id `0x151e6f6b`: `04440092 -> 77665502`). On both boots,
+  control `STATUS` succeeded and `REBOOT` returned `state=queued`; recovery
+  ADB (`R52R602Z32V recovery`) appeared about 23-25 seconds later. This
+  confirms deterministic reset-to-recovery from XNU debug without physical
+  intervention. The runtime-reset path did not leave a captured refusal log;
+  the persistent BootLog early mark is the authoritative evidence.
+- The mobileactivationd dirs anomaly remains open: a fresh Boot44 boot still
+  returned ENOENT for
+  `/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd`
+  while `SystemGroup` and `/private/var/hardware/MobileActivation` existed.
+  `mobileactivationd` still SIGTRAP-loops and SpringBoard still does not
+  present a first frame; the next bring-up work is fixing that directory
+  creation/UI blocker.

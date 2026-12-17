@@ -2341,17 +2341,25 @@ void boot_log_tick(unsigned now) {
     // skipped on every boot (boot-usb101, 273 rounds, known=0). Whether the cell held an old reason
     // says nothing about whether it can be overwritten.
     if (PE_parse_boot_argn("reset-recovery", &recovery, sizeof recovery) && recovery) tick_reset_recovery = 1;
-    if (PE_parse_boot_argn("autoreset", &autoreset, sizeof autoreset) && autoreset) {
-      tick_autoreset = autoreset;
+    if (PE_parse_boot_argn("autoreset", &autoreset, sizeof autoreset) && autoreset) tick_autoreset = autoreset;
+    if (tick_autoreset || tick_reset_recovery) {
       if (&boot_reset_probe) (void)boot_reset_probe(boot_log_reset_probe_text, sizeof boot_log_reset_probe_text);
       // The early mark decides where every later restart lands, so it must match the deadline's
       // target: recovery with reset-recovery=1 (adb open for the host watcher), fastboot without.
+      // reset-recovery=1 marks recovery without arming a deadline, so an interactive run returns
+      // to recovery after a control REBOOT, panic or PMIC restart even when the runtime PON write
+      // does not take.
       if (tick_reset_recovery) {
         if (&boot_reset_mark_recovery) boot_reset_mark_recovery(boot_log_reset_mark, sizeof boot_log_reset_mark);
       } else if (&boot_reset_mark_bootloader) {
         boot_reset_mark_bootloader(boot_log_reset_mark, sizeof boot_log_reset_mark);
       }
-      if (&boot_reset_watchdog) boot_reset_watchdog(autoreset + 60, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
+      if (boot_log_reset_mark[0] && &qcom_usb_debug_write) {
+        char row[192];
+        const int n = snprintf(row, sizeof row, "BRESET %s\n", boot_log_reset_mark);
+        if (n > 0) qcom_usb_debug_write(row, (size_t)n < sizeof row ? (size_t)n : sizeof row - 1);
+      }
+      if (tick_autoreset && &boot_reset_watchdog) boot_reset_watchdog(tick_autoreset + 60, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
     }
     uint32_t mode = 0;
     blog_dbg_got = PE_parse_boot_argn("log", &mode, sizeof mode);

@@ -213,10 +213,12 @@ kernel_args = ["kt_fixed_zones=120", "smp=1",
   # wallpaper freeze (AdrenoMetal: a Poster process's first big frame is kept, its later command buffers are held back).
   # Room: keepsyms, pipa-gpu-pool (BOs are pageable system memory now, the pool default is 0), offline-legacy-verdict (an early
   # bring-up panic) and staged-apps=1 (the copy finished in v91; t970-migrate-once.patch installs them) left the line.
-  # autoreset/reset-recovery are omitted from Boot41 on: the interactive USB shell is up, so the board stays in
-  # XNU until rebooted on purpose. diag-export=570 was dropped for the Boot33 USB-shell test to stay under the
-  # 1000-byte command-line limit; the serial log and the persistent BootLog replace it.
-  "dpu-scanout=2", "wallpaper-freeze=1", "gts7usb-shell=1", "t970-wifi-svc=1"]
+  # autoreset is omitted from Boot41 on: the interactive USB shell stays in XNU until rebooted on purpose.
+  # reset-recovery=1 has no deadline (Boot44): BootLog early-marks recovery at the first tick so a control
+  # REBOOT, panic or PMIC restart lands in recovery even if the runtime PON write does not take.
+  # diag-export=570 was dropped for the Boot33 USB-shell test to stay under the 1000-byte command-line limit;
+  # the serial log and the persistent BootLog replace it.
+  "dpu-scanout=2", "wallpaper-freeze=1", "gts7usb-shell=1", "t970-wifi-svc=1", "reset-recovery=1"]
 # Brightness (package/BacklightProbe.cpp, the Novatek NT36523 panel over DSI0 and DSI1, DCS 0x51 0..462) is on without an argument: the command line
 # is at its 1000-byte limit. t970-bl=0 turns it off.
 # Text fixups (kernel native-text-fixup.patch, applied to a signed page before it first runs, re-applied on page-in): this array
