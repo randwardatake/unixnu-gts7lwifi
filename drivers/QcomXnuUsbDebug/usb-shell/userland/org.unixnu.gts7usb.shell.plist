@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.unixnu.gts7usb.shell</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/private/var/ngpu/gts7usb/gts7usb-shell</string>
+	</array>
+	<key>UserName</key>
+	<string>root</string>
+	<key>GroupName</key>
+	<string>wheel</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>TERM</key>
+		<string>xterm-256color</string>
+		<key>HOME</key>
+		<string>/var/root</string>
+		<key>PATH</key>
+		<string>/private/var/ngpu/gts7usb/bin:/var/jb/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/private/var/log/gts7usb-shell.log</string>
+	<key>StandardErrorPath</key>
+	<string>/private/var/log/gts7usb-shell.log</string>
+</dict>
+</plist>

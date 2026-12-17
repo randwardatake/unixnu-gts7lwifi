@@ -6,7 +6,7 @@
 
 | 检查 | 覆盖 | 不代表 |
 | --- | --- | --- |
-| `tests/check.py` | 28 项：实际 C 传输/私有域/缓冲/控制/截图、ASan/UBSan、重定位资源、ELF/COFF、C 应答到分片 socket 和 PNG CLI | 真实硬件枚举/截图 |
+| `tests/check.py` | 28 host checks: actual C transport/domain/buffer/control/screenshot models, ASan/UBSan, relocated resources, ELF/COFF cross-compiles, and C replies through a chunked socket to the PNG CLI. Control coverage includes disabled channel, supported enable/queue, and unsupported-capability refusal. | 真实硬件枚举/截图 |
 | `scripts/build.py` | 5 个 ARM64 XNU 对象、静态归档、来源 SHA、导入导出及禁止 identity fallback 审计 | 完整内核链接 |
 | `tests/check_xnu.py` | 20 项：补丁应用/撤销/重复/冲突/版本、六个真实单元开启与关闭编译、归档 hook 解析 | 设备启动或 reboot 成功 |
 
@@ -19,7 +19,7 @@
 3. 验证 serial、CDC full/high-speed、早期日志、正常 worker、长消息、压力和断线计数。
 4. 发送 HELLO/PING/STATUS；检查 session、控制开关及回压计数。
 5. 显示驱动注册真实扫描来源，保存 PNG 与元数据；与设备可见画面独立对照。
-6. 明确发送 REBOOT，确认正常关机日志、复位和恢复；`queued` 本身不足以验收。
+6. 明确发送 REBOOT。`queued` means accepted only. Confirm the drain/delay/reset path and device recovery. If a recovery/bootloader reset is refused, expect `QCOM USB REBOOT refused: rc=...` in the log and an SMC fallback; do not treat `queued` alone as reset success.
 7. 如测试 panic，只有 `QCOM PANIC END` 表示模块确认两级发送队列排空；无标记不能认定采集完整。
 
 截图成功与 USB 服务发布均不能代替可见桌面、面板或 Metal shader 执行验收。所有原始 USB 采集及元数据按 workspace 规则保护，不作为普通旧输出清理。

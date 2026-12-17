@@ -107,5 +107,20 @@ UniXNU-alioth (Adreno650, NativeUfs-alioth, QcomXnuUsbDebug),
 UniXNU-sheng (MhiBoot, Wi-Fi probe), and
 [RigoLigoRLC/unixnu-sm-t733](https://github.com/RigoLigoRLC/unixnu-sm-t733)
 (display format policy, text repage, scheduler topology, perfcontrol
-DVFS, battery service, PSCI power). Each vendored driver keeps its
-LICENSE; origins are listed in `feeds.toml`.
+DVFS, battery service, PSCI power).
+
+For the USB debug/shell work I am also reusing and adapting the t733
+`NativeUsbDebug` / `NativeUsbNetwork` and debugserver tooling, the
+PianoDwc3 `/dev/pianousb` port and `pianousb-shell` PTY relay design from
+[UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)
+(Leo Zhang, GPL-2.0-or-later), and the CDC console / binary RPC /
+debugserver bridge architecture of
+[XnuUsbDebug](https://tangled.org/superkenvery.tngl.sh/XnuUsbDebug).
+The t733 USB source is not covered by t733's BSD license: its `NOTICE`
+attributes the controller and CDC code to `xyyyds0106/ios-vermeer-lab` at
+`d68e05df683f863f054b0f9c063c54d2b1342b2a` with All Rights Reserved and no
+explicit upstream license grant. XnuUsbDebug has no root LICENSE; its files
+are BSD-2-Clause-Patent and its `vendor/` controller source keeps the same
+unlicensed ios-vermeer-lab attribution. I keep the original notices for
+anything I adapt; vendored drivers keep their LICENSE and origins are listed
+in `feeds.toml`.

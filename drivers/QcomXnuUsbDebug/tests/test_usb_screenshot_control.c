@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 static struct { struct sxnu_control_state state; } usb_control_context;
-static unsigned control_hook_owned, control_reboot_requested, control_reboot_taken;
+static unsigned control_enabled, control_reset_supported, control_reboot_requested, control_reboot_taken;
 static unsigned control_reboot_armed, control_reboot_seq, control_reboot_generation;
 static uint64_t control_reboot_session;
 static unsigned control_rejected, blocked, captures, fail_capture;
@@ -59,9 +59,22 @@ int main(void)
     fail_capture = 1; send_request(SXNU_CONTROL_VERB_SCREENSHOT, 3);
     send_request(SXNU_CONTROL_VERB_SHOTNEXT, 4);
     assert(usb_control_context.state.last_seq == 4);
-    send_request(SXNU_CONTROL_VERB_REBOOT, 5); /* no hook: must not queue reset */
+    control_reset_supported = 0; control_enabled = 0;
+    send_request(SXNU_CONTROL_VERB_REBOOT, 5); /* disabled/unsupported: must not queue reset */
     assert(!control_reboot_requested);
-    control_hook_owned = 1; send_request(SXNU_CONTROL_VERB_REBOOT, 6);
+    /* supported profile but channel disabled (no output): must not queue reset */
+    control_reset_supported = 1; control_enabled = 0; blocked = 1;
+    control_reboot_requested = 0; control_reboot_taken = 0;
+    send_request(SXNU_CONTROL_VERB_REBOOT, 7);
+    assert(!control_reboot_requested);
+    /* unsupported profile even with channel enabled (no output): must not queue reset */
+    control_reset_supported = 0; control_enabled = 1; blocked = 1;
+    send_request(SXNU_CONTROL_VERB_REBOOT, 8);
+    assert(!control_reboot_requested);
+    /* supported profile and enabled channel: queued */
+    control_reset_supported = 1; control_enabled = 1; blocked = 0;
+    control_reboot_requested = 0; control_reboot_taken = 0;
+    send_request(SXNU_CONTROL_VERB_REBOOT, 6);
     assert(control_reboot_requested && control_reboot_session == 7 && control_reboot_seq == 6);
     return 0;
 }

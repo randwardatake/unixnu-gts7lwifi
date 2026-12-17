@@ -8,6 +8,7 @@
 #include <sys/fcntl.h>
 #include <sys/stat.h>
 #include <pexpert/pexpert.h>
+#include "MobileActivationDirs.h"
 
 static const char policy_head[] =
  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -32,6 +33,7 @@ static const char lite_jobs[]=
  "com.apple.fairplayd.A2,com.apple.passd,com.apple.mobile.obliteration";
 static char policy[2048],jobs[200];
 volatile int sheng_watchdog_policy_status=-1;
+volatile int sheng_mobileactivation_dirs_status=-1;
 
 // setup=1 or data-reset=2 (the install entry's "show Hello" choice): remove Setup's completion flags once, so this boot shows the Hello page.
 // iPadOS writes them again when Setup finishes, so later boots do not show it. Absent files are fine.
@@ -108,10 +110,29 @@ static int t970_motion_debug_log(proc_t p, uint64_t scratch) {
  return error ? error : closed;
 }
 
+// Idempotent 0755 creation of mobileactivationd's container tree and the
+// MobileActivation hardware directory, before launchd starts. Ordered parents
+// first; EEXIST is fine on a seeded Data volume. mkdir only: no deletion or
+// truncation of existing data.
+static int sheng_mobileactivation_dirs(proc_t p, uint64_t scratch) {
+ int32_t result = 0;
+ int error = 0;
+ for (unsigned i = 0; i < MOBILEACTIVATION_DIR_COUNT; ++i) {
+  if ((error = copyout(mobileactivation_dirs[i], scratch, strlen(mobileactivation_dirs[i]) + 1))) return error;
+  struct mkdir_args md = {.path = scratch, .mode = MOBILEACTIVATION_DIR_MODE};
+  error = mkdir(p, &md, &result);
+  if (error && error != EEXIST) return error;
+ }
+ return 0;
+}
+
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  proc_t p=process;
  int enabled=0,error=0,fd=-1;int32_t result=0;
  t970_motion_log_status = t970_motion_debug_log(p, scratch);
+ sheng_mobileactivation_dirs_status = sheng_mobileactivation_dirs(p, scratch);
+ if (sheng_mobileactivation_dirs_status)
+  printf("sheng mobileactivation dirs failed: %d\n", sheng_mobileactivation_dirs_status);
  PE_parse_boot_argn("disable-watchdogd",&enabled,sizeof(enabled));
  if(!PE_parse_boot_argn("disable-jobs",jobs,sizeof(jobs)))jobs[0]=0;jobs[sizeof(jobs)-1]=0;
  int lite=0;PE_parse_boot_argn("lite",&lite,sizeof(lite));if(lite!=1)lite=0;

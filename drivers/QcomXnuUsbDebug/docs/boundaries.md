@@ -28,7 +28,7 @@ SM8550 配置来自已有 socrates 实现。测试中的 relocated 配置仅证�
 
 控制必须同时开启 `qcom-usb-debug=1 qcom-usb-ctl=1`。CRC32 检测传输损坏，session/sequence 防止会话串线和命令重放；它们不提供身份认证或加密。控制适用于明确开启的开发设备和可信物理 USB 主机。Mac 采集器单独拥有串口，控制客户端通过本地私有 Unix socket 通信。
 
-重启仅在模块持有最终重启回调时接受。`QUD_PSCI_SMC_RESET=0` 或已有 `PE_halt_restart` 被其他实现占用时返回 `nohook`；不会覆盖已有回调。`queued` 只表示命令已接收，随后经过独立线程、日志排空及正常关机链，实际复位与恢复必须观察设备确认。命令不从 IRQ、panic 或 USB 锁内部执行。
+I gate REBOOT on control being enabled and on SoC reset capability (`QUD_PSCI_SMC_RESET` / reset-supported). I do not gate REBOOT on ownership of the optional `PE_halt_restart` callback, because the direct reset path does not call that callback. A board whose `PE_halt_restart` is already occupied can still accept REBOOT. If the control channel is disabled or reset capability is unavailable, I refuse with `ERR state=disabled`; if a reboot is already requested/taken, I refuse with `busy`. `queued` means the command was accepted only. The worker then drains and delays, prefers `boot_reset_recovery` (writes a recovery reason and resets directly so the host can pull BootLog and flash over ADB), falls back to `boot_reset_bootloader`, then falls back to the platform SMC reset. I skip filesystem unmount because orderly `reboot_kernel` can panic at APFS unmount. If a recovery/bootloader reset returns refused, I log `QCOM USB REBOOT refused: rc=...` and use the SMC fallback. On `QUD_PSCI_SMC_RESET=0`, control status/screenshot remain available but REBOOT is refused with `disabled`. Commands do not run from IRQ, panic, or inside the USB lock.
 
 截图默认没有来源，返回 `unavailable`。固定 framebuffer 适配器只接受显示驱动提供的已有 CPU 映射和明确格式，不接收主机传来的任意内存地址。映射/cookie 必须有效至复位；动态扫描缓冲、非一致内存或需要锁的驱动使用自定义 provider。provider 必须有界、无分配、复制完整 RGB888，返回前释放显示引用/锁，不能递归调用日志/USB。
 

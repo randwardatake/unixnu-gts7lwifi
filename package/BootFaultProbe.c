@@ -220,6 +220,24 @@ static void probe3_collect(void) {
    /* x21 = self+0x58 (pre-indexed ldr 0x187f4d6b8): tz object is [x21]. */
    (void)copyin((user_addr_t)x21,&tzobj,sizeof(tzobj));obj58=tzobj;
    (void)copyin((user_addr_t)(x19+0xc10),locale,sizeof(locale)-1);
+  } else if(tag==P3_SP1 || tag==P3_SP2) {
+   /* SpringBoard cache gate: x20=self, path NSString* at [x20+0x18]
+    * (x8 at SP1). Read outside trap (collect runs on exit path): try the
+    * CFString (chars,len) pair at hdr[2..3] and swapped; keep bytes only
+    * when they look like a printable absolute path. */
+   uint64_t pathobj=0;uint64_t hdr[4]={0};
+   (void)copyin((user_addr_t)(x20+0x18),&pathobj,sizeof(pathobj));
+   if(pathobj && !copyin((user_addr_t)pathobj,hdr,sizeof(hdr))) {
+    for(unsigned ci=0;ci<2 && !locale[0];++ci) {
+     uint64_t sp=(ci==0)?hdr[2]:hdr[3];uint64_t ln=(ci==0)?hdr[3]:hdr[2];
+     if(ln<4 || ln>512)continue;
+     char tmp[40]={0};unsigned want=(ln<sizeof(tmp)-1)?(unsigned)ln:(sizeof(tmp)-1);
+     if(copyin((user_addr_t)sp,tmp,want))continue;
+     unsigned ok=(tmp[0]=='/');
+     for(unsigned k=0;k<want && tmp[k];++k)if(tmp[k]<0x20 || tmp[k]>0x7e)ok=0;
+     if(ok)memcpy(locale,tmp,want);
+    }
+   }
   }
   /* WRAP: x19 is formatter object; obj10 should match x8 there. At E1/E2
    * x19 is frame base, so obj10/obj58 from x19 are harmless; E2 obj58 was

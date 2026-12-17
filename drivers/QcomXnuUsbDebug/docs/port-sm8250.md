@@ -319,10 +319,7 @@ scrolling).
   restricts XNU imports to a known set, but that audit has not been run for
   this tree.
 - No hardware result.  `hardware_verified` is false in every report.
-- No reboot-command qualification.  The worker patch keeps the reboot thread
-  and requires `PE_halt_restart` to be `NULL`; `QUD_PSCI_SMC_RESET` is 1 in
-  the profile because this board already uses the same SMC reset in its
-  diagnostic path, but the control channel is off unless `qcom-usb-ctl=1`.
+- No reboot-command qualification. The worker patch keeps the reboot thread. I gate REBOOT on the control channel being enabled and on SoC reset capability (`QUD_PSCI_SMC_RESET`), not on ownership of the optional `PE_halt_restart` callback, because the direct reset path does not call that callback. `QUD_PSCI_SMC_RESET` is 1 in the profile because this board already uses the same SMC reset in its diagnostic path, but the control channel is off unless `qcom-usb-ctl=1`.
 - No screenshot provider.  The board has no display driver that registers
   one, so `screenshot` answers `unavailable`.
 - The module's `QcomUsbResumeClocks`/`QcomUsbRestoreClocks` are declared in

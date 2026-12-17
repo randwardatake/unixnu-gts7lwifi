@@ -250,3 +250,71 @@ Stock `userdata` (`sda35`) is untouched.
   `UniXNU` and `apfs-writer` forks; and refreshed the `mu-silicium-gts7lwifi`
   patch-set snapshot with the RAM log ring and `RamLogDumpDxe`. Working
   notes remain outside all repositories.
+
+### Session record — USB shell on device, Boot41/Boot42, control REBOOT wiring (2026-12-17)
+
+- The muxed GTS7 USB shell is now integrated and live on the tablet. The
+  kernel side (`QcomUsbShell.c`, `Gts7UsbFrame.c`) creates `/dev/gts7usb`
+  on the existing CDC ACM port; the userland daemon runs the custom
+  `gts7sh` through a PTY. Boot40 confirmed the interactive shell prompt and
+  auto-return; Boot41 removed automatic recovery return and ran the shell
+  plus `SCREENSHOT`/`REBOOT` control socket for 3521 s (`BootLog`
+  00000000263e536a, 1752 rounds, slots 1752/509, state 2), proving the
+  interface persists once booted. The common launchd argv bug
+  (`/dev/gts7usb` passed as the shell executable) and the first-boot
+  launchd cache deferral were fixed before Boot39/40.
+- Boot41 ESP image:
+  `images/boot41-persistent-20261217/esp-boot41.img`, sha256
+  `19766a10bf00f17c7ab4ad7ff5240877caeb98feeefbffd54a35487899e48868`.
+  Boot41 boots with `gts7usb-shell=1`, `qcom-usb-ctl=1`, display and radio
+  probes enabled and no `autoreset`/`reset-recovery`; it stays in XNU.
+  The display is owned (`DISPLAY owned=1`) and reaches direct scanout
+  preparation, but SpringBoard (pid 27) is parked waiting with no first
+  frame offered, `mobileactivationd` traps on missing containers
+  (`/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/...`
+  absent), and `PerfPowerServices` aborts. The SW-BRK `text_fixups` probes
+  were removed before this series and no `Text page corruption` appears in
+  Boot39-Boot41.
+- Boot42 (ESP sha256 `656cff9805237f9e7983690fb5862a7bed3b66838a18899d55b57fd34c898756`,
+  kernel sha256 `83ac8b73f6331623cb996840565d5c9a1be53db99625b0fe9e708202337fc6e0`)
+  was built, flash-verified on device (sda36, full-region readback sha256),
+  and booted live. It contains one variable: `package/BootWatchdogPolicy.c`
+  `sheng_mobileactivation_dirs()` creates the ordered idempotent
+  `MobileActivationDirs.h` mkdir list (12 paths, 0755) before launchd.
+  Live Boot42 result: `/private/var/hardware/MobileActivation` exists (it was
+  missing on Boot41), but
+  `/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd`
+  is still missing (`cd` returns ENOENT; earlier `Data`/parent paths were
+  present), and `mobileactivationd` still SIGTRAP-loops (`EXITCRASH ... sig5
+  PC==LR`, e.g. pid 233). The Boot42 mkdir change did not produce the expected
+  container tree; the cause is under separate investigation. I do not record
+  this as fixed.
+- Recovery now survives handoffs without a physical rescue key combo:
+  `recovery-reboot-fix-20261217/recovery-rebootfix.img` (sda23, sha256
+  `1c5a4ef22f949b532865e6313d7efa730626cdf44a35455a7d1f5850a41db2e9`)
+  replaces `/system/bin/reboot` with a binary that maps no-arg/`system` to
+  `sys.powerctl=reboot,userrequested`. `adb reboot system` from recovery
+  enters XNU as intended; recovery adb auto-auth is enabled via
+  `ro.adb.secure.recovery=0`. The data script and artifacts stay outside
+  the repository in `recovery-reboot-fix-20261217/`.
+- Boot41 control `REBOOT` returned `ERR state=nohook` because
+  `ShengPlatformPower.c` already owns `PE_halt_restart` when `pmgr=2`.
+  The control worker itself resets directly and does not need that hook.
+  Repo code now gates control reset on the compiled PSCI reset capability and
+  calls `boot_reset_recovery` first, falling back to `boot_reset_bootloader`.
+  Boot42 also exposed a wiring gap: the handler queued REBOOT, but
+  `qcom_usb_start_reboot_once()` only ran in the XNU bsd_init worker
+  (`patches/xnu/t970-qcom-usb-debug-worker.patch`), which exits early because
+  USB is not ACTIVE at bsd_autoconf; the actual control poll runs in
+  `package/T970WifiProbe.cpp` `usbRetryThread`. On Boot42 the first REBOOT
+  returned `OK state=queued` but the CPU never reset, and the next REBOOT
+  returned `ERR state=busy`. Repo fix (not built/flashed as of this update):
+  `qcom_usb_start_reboot_once()` is non-static in the worker patch and fixture
+  copies, and `usbRetryThread` weak-imports and calls it after each
+  `qcom_usb_debug_poll()`; the existing `control_reboot_requested/taken`
+  atomics and `qcom_usb_reboot_state` keep it one-shot/safe and the handler
+  reply is unchanged. Host `check.py` 28 checks passed after the reset-gate
+  change. Boot43 (control worker wiring + dirs anomaly follow-up) kernel
+  rebuild is in progress; do not treat Boot43 as deployed.
+  Reports, handoff notes and host-only measurements stay outside this
+  repository.

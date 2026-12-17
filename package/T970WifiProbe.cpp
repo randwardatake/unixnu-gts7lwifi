@@ -82,6 +82,9 @@ constexpr uint64_t kMsiSink = 0xa0000000ull + (4u << 20) - 4096;   // the arena'
 volatile int32_t t970_muic[8];
 // qcom_usb_debug_t970_faults() snapshot, refreshed with the [qud retry] DSTS sample (layout in QcomXnuUsbDebug.c)
 volatile uint32_t t970_qud_faults[16];
+// BootLog probe of the gts7usb-shell gate after USB retry: [0] gate reached, [1] weak symbol present, [2] arg parsed,
+// [3] parsed value, [4] init called, [5] init return code (-99 not called).
+volatile int32_t t970_usb_shell_probe[6] = {0, 0, 0, 0, 0, -99};
 }
 extern "C" int sheng_fw_open(const char *path, void **handle, uint64_t *size) __attribute__((weak_import));
 extern "C" int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length) __attribute__((weak_import));
@@ -89,9 +92,13 @@ extern "C" void sheng_fw_close(void *handle) __attribute__((weak_import));
 extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 extern "C" uint64_t kvtophys(vm_offset_t va);
 extern "C" int qcom_usb_debug_t970_retry(void) __attribute__((weak_import));
+extern "C" int qcom_usb_debug_control_start(void) __attribute__((weak_import));
+extern "C" size_t qcom_usb_debug_write(const void *, size_t) __attribute__((weak_import));
 extern "C" void qcom_usb_debug_poll(void) __attribute__((weak_import));
+extern "C" void qcom_usb_start_reboot_once(void) __attribute__((weak_import));
 extern "C" void qcom_usb_debug_peek_status(void *status) __attribute__((weak_import));
 extern "C" void qcom_usb_debug_t970_faults(uint32_t out[16]) __attribute__((weak_import));
+extern "C" int qcom_usb_shell_init(void) __attribute__((weak_import));
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
 // Stage 6 (t970-wifi=6): the full ath11k stack, package/T970WifiStack.cpp in build/t970-wifi/libT970Wifi.a (scripts/build-t970-wifi.py).
@@ -980,12 +987,42 @@ void usbRetryThread(void *, wait_result_t) {
     q[2] = qcom_usb_debug_t970_retry();
     q[0] = 4;
     if (!q[2]) {thread_bind(PROCESSOR_NULL); return;}
+    // The console worker starts in bsd_autoconf long before this 25 s retry and
+    // exits when the controller is not yet ACTIVE, so nothing has enabled the
+    // control parser. This thread already polls, so enable it here, after the
+    // retry made the controller ACTIVE, and say so on the console it just woke.
+    if (&qcom_usb_debug_control_start) q[6] = qcom_usb_debug_control_start();
+    if (&qcom_usb_debug_write) {
+        static const char ok[] = "USB RETRY control started\n";
+        static const char bad[] = "USB RETRY control failed\n";
+        qcom_usb_debug_write(q[6] ? ok : bad, q[6] ? sizeof(ok) - 1 : sizeof(bad) - 1);
+    }
     q[0] = 5;
+    unsigned shell = 0;
+    t970_usb_shell_probe[0] = 1;
+    const int shell_weak = (&qcom_usb_shell_init != NULL);
+    t970_usb_shell_probe[1] = shell_weak;
+    const int shell_arg = PE_parse_boot_argn("gts7usb-shell", &shell, sizeof shell);
+    t970_usb_shell_probe[2] = shell_arg;
+    t970_usb_shell_probe[3] = (int32_t)shell;
+    if (shell_weak && shell_arg && shell == 1) {
+        t970_usb_shell_probe[4] = 1;
+        int shell_rc = qcom_usb_shell_init();
+        t970_usb_shell_probe[5] = shell_rc;
+        if (shell_rc != 0) {
+            printf("gts7usb: cdev init failed: %d\n", shell_rc);
+        }
+    }
     static uint32_t status[128];
     Window dwc = {};
     (void)mapWindow(dwc, 0x0a600000 + 0xc000, 0x1000);   // DWC3 global/device registers, read only here: DCFG 0x700, DCTL 0x704, DEVTEN 0x708, DSTS 0x70c
     for (;;) {
         qcom_usb_debug_poll();
+        /* The XNU worker never starts when USB was not ACTIVE at bsd_init,
+         * so its qcom_usb_start_reboot_once() call never runs. Polling
+         * already happens here, so consume a queued REBOOT from this thread
+         * too; the worker's atomic state prevents a duplicate thread. */
+        if (&qcom_usb_start_reboot_once) qcom_usb_start_reboot_once();
         ++q[3];
         if (dwc.va && (q[3] & 1023) == 1) {
             q[5] = int32_t(dwc.va[0x70c / 4]); q[6] = int32_t(dwc.va[0x704 / 4]); q[7] = int32_t(dwc.va[0x708 / 4]);

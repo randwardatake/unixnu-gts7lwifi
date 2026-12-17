@@ -11,6 +11,7 @@ _Alignas(4096) static uint8_t dma[DWC3_DMA_BYTES];
 _Alignas(8) static uint8_t context[20480];
 static uint32_t regs[0xd000 / 4], producer;
 static unsigned syncs, from_syncs, delays, writes, last_in_fifo;
+static unsigned ep_armed[6], ep_start_requests[6];
 static void *last_from_pointer;
 static size_t last_from_bytes;
 static int timeout_commands;
@@ -26,7 +27,7 @@ static void write32(void *c, uint32_t reg, uint32_t value)
         regs[reg / 4] &= ~DWC3_DCTL_CSFTRST;
         /* Model the DWC3 core soft reset clearing its event DMA offset. This
          * is not a USB bus/protocol reset and does not change core behavior. */
-        if (value & DWC3_DCTL_CSFTRST) producer = 0;
+        if (value & DWC3_DCTL_CSFTRST) { producer = 0; memset(ep_armed, 0, sizeof(ep_armed)); }
         if (value & DWC3_DCTL_RUN_STOP) regs[DWC3_DSTS / 4] &= ~DWC3_DSTS_DEVCTRLHLT;
         else regs[DWC3_DSTS / 4] |= DWC3_DSTS_DEVCTRLHLT;
     }
@@ -36,13 +37,22 @@ static void write32(void *c, uint32_t reg, uint32_t value)
         unsigned ep = (reg - DWC3_DEPCMD(0)) / 16;
         unsigned cmd = value & 15;
         regs[reg / 4] = cmd;
+        if (cmd == DWC3_DEPCMD_ENDTRANSFER) ep_armed[ep] = 0;
         if (cmd == DWC3_DEPCMD_STARTTRANSFER) {
+            ep_start_requests[ep]++;
+            if (ep_armed[ep]) {
+                /* A second STARTTRANSFER while the ep still owns its single
+                 * transfer resource reports four-bit CmdStatus=1 (NO_RESOURCE). */
+                regs[reg / 4] = cmd | (1u << 12);
+                return;
+            }
             uint64_t trb_bus = (uint64_t)regs[DWC3_DEPCMDPAR0(ep) / 4] << 32 |
                               regs[DWC3_DEPCMDPAR1(ep) / 4];
             assert(trb_bus == dma_bus + 4096 + ep * 64);
             const struct dwc3_trb *t = (void *)(dma + 4096 + ep * 64);
             uint64_t data_bus = (uint64_t)t->bph << 32 | t->bpl;
             assert(data_bus == dma_bus + 8192 + ep * 4096);
+            ep_armed[ep] = 1;
             regs[reg / 4] |= 1u << 16;
         }
         if (cmd == DWC3_DEPCMD_SETEPCONFIG && ep == 5)
@@ -70,6 +80,7 @@ static void event(uint32_t e)
 }
 static void complete(unsigned ep, unsigned residual)
 {
+    ep_armed[ep] = 0;
     eptrb(ep)->size = residual; eptrb(ep)->ctrl &= ~DWC3_TRB_CTRL_HWO;
     event((ep << 1) | (DWC3_DEPEVT_XFERCOMPLETE << 6));
     assert(dwc3_poll(dev, 32) >= 1);
@@ -370,6 +381,41 @@ int main(void)
         complete(1, 0); not_ready(0, DEPEVT_STATUS_CONTROL_STATUS); complete(0, 0);
         assert(eptrb(4)->size == 4096u);   /* bulk OUT armed with whole 1024-byte packets */
         puts("PASS: SuperSpeed: DCFG and PIPE suspend, EP0 512 and bulk 1024, bcdUSB 3.2, BOS, companions, SET_SEL, U1/U2");
+    }
+    {
+        unsigned before;
+        timeout_commands = 0;
+        regs[DWC3_GSNPSID / 4] = 0x3331310a;
+        assert(dwc3_init(context, sizeof(context), &platform, &identity, dma, dma_bus, sizeof(dma)) == 0);
+        assert(dwc3_start(dev) == 0);
+        regs[DWC3_DSTS / 4] = DWC3_DSTS_HIGHSPEED;
+        event(1u | (DWC3_DEVT_USBRST << 8));
+        event(1u | (DWC3_DEVT_CONNECTDONE << 8));
+        assert(dwc3_poll(dev, 32) == 2 && ep_armed[0]);
+        before = ep_start_requests[0];
+        /* Bus reset then CONNECTDONE with the SETUP TRB still armed must not
+         * issue another ep0 STARTTRANSFER (which returned 0x1006 on SM8250). */
+        event(1u | (DWC3_DEVT_USBRST << 8));
+        event(1u | (DWC3_DEVT_CONNECTDONE << 8));
+        assert(dwc3_poll(dev, 32) == 2);
+        assert(ep_armed[0] && ep_start_requests[0] == before);
+        /* The host's next SETUP completes on that preserved TRB. */
+        setup(0x80, 6, 0x0100, 0, 18);
+        not_ready(1, DEPEVT_STATUS_CONTROL_DATA);
+        complete(1, 0);
+        not_ready(0, DEPEVT_STATUS_CONTROL_STATUS);
+        complete(0, 0);
+        assert(ep_armed[0] && ep_start_requests[0] == before + 2);
+        /* A reset during an active control DATA stage ends that transfer and
+         * arms a fresh SETUP once after CONNECTDONE. */
+        setup(0x80, 6, 0x0100, 0, 18);
+        not_ready(1, DEPEVT_STATUS_CONTROL_DATA);
+        before = ep_start_requests[0];
+        event(1u | (DWC3_DEVT_USBRST << 8));
+        event(1u | (DWC3_DEVT_CONNECTDONE << 8));
+        assert(dwc3_poll(dev, 32) == 2);
+        assert(!ep_armed[1] && ep_armed[0] && ep_start_requests[0] == before + 1);
+        puts("PASS: bus-reset preserves armed EP0 SETUP and avoids NO_RESOURCE on repeated CONNECTDONE");
     }
     return 0;
 }

@@ -123,6 +123,9 @@ extern "C" {
 char native_gpu_rows[kRows][120];
 volatile uint32_t native_gpu_changes;
 volatile uint32_t native_gpu_step;
+// Boot22 (step stuck at 0): entry diagnostics for native_gpu_probe, read by BootLog.c as [gpu diag];
+// [0] called, [1] PE_parse_boot_argn("pipa-gpu") result, [2] parsed/clamped mode, [3] gMode at return, [4] kernel_thread_start ret.
+volatile uint32_t native_gpu_diag[6];
 struct gpb_result native_gpu_result;
 struct gpb_gmu_clock_on native_gpu_clocks;
 struct gpb_gmu_state native_gpu_gmu_state;
@@ -1676,8 +1679,20 @@ void memBench() {
 }
 
 void gpuThread(void *, wait_result_t) {
-    IOSleep(5000);
+    // Boot23/24 (step never reached 1): 204 at entry before the first sleep, 205 right after it, 206 right after memBench, so a
+    // stall before step 1 names its segment. native_gpu_step is volatile, so each store survives optimisation; nothing is skipped.
+    // Boot25: IOSleep(5000) stalls forever; use a bounded busy-wait on the hardware timebase instead.
+    native_gpu_step = 204;
+    {
+        const uint64_t start = mach_absolute_time();
+        uint64_t ns = 0;
+        do {
+            absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
+        } while (ns < 5000000000ULL);
+    }
+    native_gpu_step = 205;
     memBench();
+    native_gpu_step = 206;
     native_gpu_step = 1;
     unsigned have = 0;
     for (unsigned w = 0; w < GPB_WINDOWS; ++w) if (mapWindow(w)) have |= 1u << w;
@@ -1720,9 +1735,18 @@ void gpuThread(void *, wait_result_t) {
 }  // namespace
 
 extern "C" void native_gpu_probe(void) {
+    // Entry diagnostics (Boot22 step-0): record before any early return, so "called but mode 0"
+    // is distinguishable from "never called" and from a failed thread start. No behaviour change.
+    native_gpu_diag[0] = 1;
     unsigned mode = 0;
-    if (gMode || !PE_parse_boot_argn("pipa-gpu", &mode, sizeof mode) || !mode) return;
-    gMode = mode > 12 ? 12 : mode;
+    const boolean_t parsed = PE_parse_boot_argn("pipa-gpu", &mode, sizeof mode);
+    native_gpu_diag[1] = parsed ? 1 : 0;
+    native_gpu_diag[2] = mode;
+    native_gpu_diag[5] = gMode;
+    if (gMode || !parsed || !mode) return;
+    mode = mode > 12 ? 12 : mode;
+    native_gpu_diag[2] = mode;
+    gMode = mode;
     // gpufault1: before the GPU thread submits anything. t970-gpu-recover=0 leaves all three out (the old behaviour).
     unsigned recover = 1;
     PE_parse_boot_argn("t970-gpu-recover", &recover, sizeof recover);
@@ -1732,5 +1756,8 @@ extern "C" void native_gpu_probe(void) {
         native_adreno_set_restart(gpuRestart, nullptr);
     }
     thread_t thread = nullptr;
-    if (kernel_thread_start(gpuThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    const kern_return_t started = kernel_thread_start(gpuThread, nullptr, &thread);
+    native_gpu_diag[3] = gMode;
+    native_gpu_diag[4] = static_cast<uint32_t>(started);
+    if (started == KERN_SUCCESS) thread_deallocate(thread);
 }

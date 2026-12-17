@@ -11,7 +11,8 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-UNITS = ('kernel/QcomXnuUsbDebug.c', 'kernel/QcomUsbScreenshot.c',
+UNITS = ('kernel/QcomXnuUsbDebug.c', 'kernel/QcomUsbShell.c',
+         'kernel/Gts7UsbFrame.c', 'kernel/QcomUsbScreenshot.c',
          'usb/Dwc3.c', 'soc/QcomUsbQualify.c',
          'soc/QcomUsbDmaDomain.c')
 
@@ -124,11 +125,17 @@ def main():
                    # Optional: the board's own reset path, which maps the IMEM window with
                    # the attributes the bootloader accepts. Weak, so a board without it
                    # still links and falls back to this module's plain PSCI reset.
-                   '_boot_reset_bootloader',
+                   '_boot_reset_recovery', '_boot_reset_bootloader',
                    # Optional, gts7xlwifi t970-ss: the MAX77705 CC state the board's MUIC route records (lane
                    # select) and the board's RPMh regulator vote (QMP PHY supplies). Weak; without them the
                    # console stays at high speed.
-                   '_t970_muic', '_t970_rpmh_write'}
+                   '_t970_muic', '_t970_rpmh_write',
+                   # /dev/gts7usb cdev: character-device plumbing for the GTS7 USB shell (usb-shell/).
+                   '_cdevsw_add', '_cdevsw_remove', '_copyout', '_devfs_make_node',
+                   '_enodev', '_enodev_strat', '_lck_attr_alloc_init', '_lck_grp_alloc_init',
+                   '_lck_mtx_alloc_init', '_lck_mtx_init', '_lck_mtx_lock',
+                   '_lck_mtx_unlock', '_memmove', '_msleep', '_printf', '_selrecord',
+                   '_selwakeup', '_uiomove', '_uio_resid', '_wakeup'}
         if external - allowed:
             raise RuntimeError('unexpected XNU imports: ' + str(sorted(external - allowed)))
         required = {'_qcom_usb_debug_' + s for s in

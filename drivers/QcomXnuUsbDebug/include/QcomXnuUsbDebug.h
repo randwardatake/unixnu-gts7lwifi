@@ -70,6 +70,17 @@ enum qcom_usb_debug_dma_mode {
     QCOM_USB_DEBUG_DMA_PRIVATE_TRANSLATED = 16
 };
 
+/* One entry of the diagnostic trace history appended at the end of
+ * qcom_usb_debug_status: one core_trace() call (event/a/b). `reserved`
+ * keeps each entry word-aligned and defined across the word-wise peek
+ * copy, so the event word reads as event | reserved << 16. */
+typedef struct qcom_usb_trace_entry {
+    uint16_t event;
+    uint16_t reserved;
+    uint32_t a;
+    uint32_t b;
+} qcom_usb_trace_entry;
+
 typedef struct qcom_usb_debug_status {
     uint32_t phase, error;
     int32_t core_result;
@@ -88,6 +99,16 @@ typedef struct qcom_usb_debug_status {
     uint64_t rx_overflow, control_replies;
     uint32_t rx_pending, rx_generation;
     uint32_t control_enabled, control_hook_owned, control_reboot_state, control_rejected;
+    /* Diagnostic trace history: the last eight core_trace() calls in a
+     * ring. Appended after control_rejected so every offset above is
+     * unchanged (the prefix is a stable ABI). trace_hist_next is the
+     * slot the next trace overwrites (0..7), i.e. the oldest entry once
+     * the ring is full; slots past `traces` are zero. As peeked words:
+     * entry i is st[76 + 3*i] (event), st[77 + 3*i] (a), st[78 + 3*i] (b),
+     * and trace_hist_next is st[100]; the struct grows 304 -> 408 bytes,
+     * inside the 512-byte word buffers its readers declare. */
+    struct qcom_usb_trace_entry trace_hist[8];
+    uint32_t trace_hist_next;
 } qcom_usb_debug_status;
 
 #ifdef __cplusplus

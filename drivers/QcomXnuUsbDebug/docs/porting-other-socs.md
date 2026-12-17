@@ -86,7 +86,7 @@ Darwin22 的 `printf` 和 `IOLog` 经过中央控制台路径。只接 `kprintf`
 
 ### 有应答，却没有完成操作
 
-控制应答入队后才提交事务序号和截图游标，回压时不消耗数据。主机不自动重试有副作用的命令，超时后先查询状态。`REBOOT state=queued` 表示请求已接收，随后还要排空日志、走正常 sync/unmount 并确认设备复位与恢复。已有 PE 回调不会被覆盖，未取得回调所有权时返回 `nohook`。
+控制应答入队后才提交事务序号和截图游标，回压时不消耗数据。主机不自动重试有副作用的命令，超时后先查询状态。`REBOOT state=queued` means the command was accepted only. After that, the worker drains and delays, then resets directly. It prefers `boot_reset_recovery` (writes a recovery reason and resets so the host can pull BootLog and flash over ADB), falls back to `boot_reset_bootloader`, then falls back to the platform SMC reset. I skip filesystem unmount because orderly `reboot_kernel` can panic at APFS unmount. If a recovery/bootloader reset returns refused, the log records `QCOM USB REBOOT refused: rc=...` and I use the SMC fallback. REBOOT is gated by the control channel being enabled and by SoC reset capability (`QUD_PSCI_SMC_RESET` / reset-supported); it does not require ownership of the optional `PE_halt_restart` callback. When disabled or unsupported, REBOOT returns `ERR state=disabled`; when already requested/taken, it returns `busy`.
 
 截图由显示驱动注册有效的 CPU 扫描映射或自定义 provider。模块固定整帧后再传输，Mac 校验会话、frame、偏移、长度及整帧 CRC 后写 PNG。固定映射可能被显示写入撕裂，动态扫描与缓存同步由 provider 处理。PNG 只证明读取了注册图像；验证面板可见画面、桌面和 Metal 执行仍需各自证据。
 

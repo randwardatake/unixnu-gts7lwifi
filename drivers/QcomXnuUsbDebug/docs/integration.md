@@ -27,7 +27,7 @@ TARGET_CLANG="/absolute/path/to/clang"
 
 [soc/Sm8550.h](../soc/Sm8550.h) 包含 GCC/DWC3/SMMU 基址及长度、五个 CBCR、BCR/GDSCR/CFG_GDSCR、QSCRATCH、USB SID、私有 IOVA、serial/product/VID/PID 和 `QUD_PSCI_SMC_RESET`。
 
-寄存器布局兼容时，新建 `soc/<Name>.h`，通过 `--soc` 选择。供电、PHY 或 SMMU 架构有差异时，还需实现对应平台逻辑。编译必须显式选择配置。没有确认 PSCI SMC 复位能力的设备将 `QUD_PSCI_SMC_RESET` 置 0；此时控制通道仍能提供状态/截图，但不会安装模块复位回调，重启请求返回 `nohook`。
+寄存器布局兼容时，新建 `soc/<Name>.h`，通过 `--soc` 选择。供电、PHY 或 SMMU 架构有差异时，还需实现对应平台逻辑。编译必须显式选择配置。没有确认 PSCI SMC 复位能力的设备将 `QUD_PSCI_SMC_RESET` 置 0；此时控制通道仍能提供状态/截图，但 REBOOT returns `ERR state=disabled`. I do not require ownership of the optional `PE_halt_restart` callback for REBOOT, because the direct reset path does not call it.
 
 ## 3. 检查并应用模块内补丁
 
@@ -85,7 +85,7 @@ SoC 配置通过编译宏 `QUD_SOC_HEADER` 选取，供高通平台代码与 XNU
 | `-enable_kprintf_spam` | 按 Darwin22 策略请求详细 kprintf，在 sink 就绪后才启用 |
 | `qcom-usb-diag=<mode>` | 显式诊断模式，可能按原诊断规则复位；日常采集不要添加 |
 
-没有 `qcom-usb-debug=1` 时不初始化硬件。缺少 `qcom-usb-ctl=1` 时正常 worker 不开启控制接口，也不安装重启回调。`serial=3`、`-v` 等由 OS 策略决定，不是硬件驱动的替代品。
+没有 `qcom-usb-debug=1` 时不初始化硬件。缺少 `qcom-usb-ctl=1` 时正常 worker 不开启控制接口。The control implementation may still atomically install the optional `PE_halt_restart` callback for the SMC-reset handoff when that slot is free, but REBOOT acceptance is gated by control being enabled and SoC reset capability, not by owning that callback. `serial=3`、`-v` 等由 OS 策略决定，不是硬件驱动的替代品。
 
 ## 7. 注册截图来源（可选）
 
@@ -110,7 +110,7 @@ python3 -B "$MODULE/scripts/screenshot.py" --socket tmp/qud-run/capture/usb-cont
 python3 -B "$MODULE/scripts/xnu_usb_control.py" --socket tmp/qud-run/capture/usb-control.sock reboot
 ```
 
-只有采集器打开串口；其他工具通过私有 Unix socket 交换命令。路径使用短 workspace 子目录，避免 macOS socket 长度限制。每轮使用新采集目录，PNG 拒绝覆盖。重启后继续检查正常 sync/unmount、系统恢复与设备身份，不能仅凭 `queued` 判断成功。
+只有采集器打开串口；其他工具通过私有 Unix socket 交换命令。路径使用短 workspace 子目录，避免 macOS socket 长度限制。每轮使用新采集目录，PNG 拒绝覆盖。重启后继续检查系统恢复与设备身份，不能仅凭 `queued` 判断成功。The direct reset path prefers recovery/bootloader reset and skips filesystem unmount; if a recovery/bootloader reset is refused it logs `QCOM USB REBOOT refused: rc=...` and falls back to the platform SMC reset.
 
 ## 9. 模块与补丁自检
 

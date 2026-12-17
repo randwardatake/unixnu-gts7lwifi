@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Exactly the entitlement the proven BlueTool payload uses: no
+	     sandbox container, so launchd can exec from /private/var/ngpu.
+	     Do not add platform-application or other entitlements unless a
+	     real launch failure asks for them. -->
+	<key>com.apple.private.security.no-container</key>
+	<true/>
+</dict>
+</plist>

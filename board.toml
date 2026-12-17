@@ -203,7 +203,7 @@ kernel_args = ["kt_fixed_zones=120", "smp=1",
   "log=1",
   # Speed without a GPU: vote the highest non-turbo level in all three EPSS domains (package/CpuFreqProbe.cpp; the live
   # FDT has qcom,cpufreq-hw-epss at 0x18591000/2000/3000 like alioth), and write-combine the GOP scanout.
-  "cpufreq=3", "cpufreq-cap=2000", "qcom-usb-debug=1", "qcom-usb-ctl=1", "t970-fb-wc=1", "t970-fb-src-wb=1",
+  "cpufreq=3", "cpufreq-cap=2000", "qcom-usb-debug=1", "qcom-usb-ctl=1", "t970-qud-retry=1", "t970-qud-resume=1", "t970-fb-wc=1", "t970-fb-src-wb=1",
   # Touch: package/Gts7NovatekTouch.cpp (Novatek NT36523-TS, GPIO I2C addr 0x01 on GPIO 12/13, attention
   # GPIO 15, no RPMh rail vote: powered as the bootloader left it) feeding ShengHidInput.
   # t970-touch-xform: 1 swap axes (default), 2 mirror x, 4 mirror y.
@@ -213,9 +213,10 @@ kernel_args = ["kt_fixed_zones=120", "smp=1",
   # wallpaper freeze (AdrenoMetal: a Poster process's first big frame is kept, its later command buffers are held back).
   # Room: keepsyms, pipa-gpu-pool (BOs are pageable system memory now, the pool default is 0), offline-legacy-verdict (an early
   # bring-up panic) and staged-apps=1 (the copy finished in v91; t970-migrate-once.patch installs them) left the line.
-  # autoreset/reset-recovery (package/BootLog.c): an unattended run comes back to LineageOS recovery with adb
-  # open after the deadline (or on any restart once marked), instead of fastboot or a parked panic.
-  "dpu-scanout=2", "wallpaper-freeze=1", "autoreset=600", "reset-recovery=1"]
+  # autoreset/reset-recovery are omitted from Boot41 on: the interactive USB shell is up, so the board stays in
+  # XNU until rebooted on purpose. diag-export=570 was dropped for the Boot33 USB-shell test to stay under the
+  # 1000-byte command-line limit; the serial log and the persistent BootLog replace it.
+  "dpu-scanout=2", "wallpaper-freeze=1", "gts7usb-shell=1", "t970-wifi-svc=1"]
 # Brightness (package/BacklightProbe.cpp, the Novatek NT36523 panel over DSI0 and DSI1, DCS 0x51 0..462) is on without an argument: the command line
 # is at its 1000-byte limit. t970-bl=0 turns it off.
 # Text fixups (kernel native-text-fixup.patch, applied to a signed page before it first runs, re-applied on page-in): this array
@@ -237,18 +238,7 @@ text_fixups = [
   "dyld_shared_cache_arm64.03,272dea4,08a2359000412539e00313aa,08a235901f412539e00313aa",
   "dyld_shared_cache_arm64.03,28d6ae4,490932b028013b39fd7bc1a8,490932b03f013b39fd7bc1a8",
   "dyld_shared_cache_arm64.03,28d7b7c,4809329000813b39fd7bc1a8,480932901f813b39fd7bc1a8",
-  "dyld_shared_cache_arm64.03,28d7ce0,2900805209c12339c0035fd6,290080521fc12339c0035fd6",
-  # Boot16 SW-BRK probes (BootFaultProbe.c imm16 dispatch 0x9001..0x9004).
-  # Originals verified byte-exact vs tz-analysis/dyld/dyld_shared_cache_arm64.03;
-  # brk word = 0xd4200000|(imm<<5) little-endian. CALLER emulates the replaced adrp.
-  "dyld_shared_cache_arm64.03,11a16c8,800100b5,200032d4",
-  "dyld_shared_cache_arm64.03,11a1824,6c5e0054,400032d4",
-  "dyld_shared_cache_arm64.03,1122f98,880000b5,600032d4",
-  "dyld_shared_cache_arm64.03,2078a4,35c53690,800032d4",
-  # Boot20 SpringBoard BaseBoardUI gate probes (imm16 0x9010/0x9011; .11 verified byte-exact).
-  # SP1 cbz x8,#+0x10c at VA 0x1a42144ac; SP2 tbz w24,#0,#+0xd4 at VA 0x1a42144ec.
-  "dyld_shared_cache_arm64.11,45304ac,680800b4,000232d4",
-  "dyld_shared_cache_arm64.11,45304ec,b8060036,200232d4",
+  "dyld_shared_cache_arm64.03,28d7ce0,2900805209c12339c0035fd6,290080521fc12339c0035fd6"
 ]
 
 [payload.adt]

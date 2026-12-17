@@ -65,6 +65,11 @@ extern volatile int native_gpu_addon2_stage __attribute__((weak_import));
 extern volatile int native_gpu_addon2_status __attribute__((weak_import));
 extern volatile int native_gpu_addon3_stage __attribute__((weak_import));
 extern volatile int native_gpu_addon3_status __attribute__((weak_import));
+extern volatile int native_gpu_addon5_stage __attribute__((weak_import));
+extern volatile int native_gpu_addon5_status __attribute__((weak_import));
+// T970WifiProbe.cpp USB shell gate and QcomUsbShell.c cdev state, for Boot35 diagnostics.
+extern volatile int32_t t970_usb_shell_probe[6] __attribute__((weak_import));
+extern volatile uint32_t qcom_usb_shell_diag[24] __attribute__((weak_import));
 extern volatile int native_cryptex_os_stage __attribute__((weak_import));
 extern volatile int native_cryptex_os_status __attribute__((weak_import));
 extern volatile int native_gestalt_cache_status __attribute__((weak_import));
@@ -241,6 +246,7 @@ T970_TOUCH(volatile uint32_t, t970_hid_touch_status, native_hid_touch_status)
 T970_TOUCH(volatile uintptr_t, t970_hid_props_driver, native_hid_props_driver)
 T970_TOUCH(char, t970_gpu_rows[31][120], native_gpu_rows)
 T970_TOUCH(volatile uint32_t, t970_gpu_step, native_gpu_step)
+T970_TOUCH(volatile uint32_t, t970_gpu_diag[6], native_gpu_diag)
 T970_TOUCH(volatile uint32_t, t970_core_timer[8], armcpu_core_timer)
 T970_TOUCH(volatile uint32_t, t970_core_sgi[8], armcpu_core_sgi)
 T970_TOUCH(volatile uint32_t, t970_core_phase[8], armcpu_core_phase)
@@ -552,10 +558,26 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // the stage/status of the boot-time addon mounts (stage 5 = mounted and both entries visible): plugin, launchd job, wallpaper.
   if (&native_gpu_addon_files && &native_gpu_addon_stage) {
     char row[120];
-    snprintf(row, sizeof row, "A files=%d wr=%d same=%d fail=%d err=%d mount=%d/%d mount2=%d/%d mount3=%d/%d", native_gpu_addon_files,
+    snprintf(row, sizeof row, "A files=%d wr=%d same=%d fail=%d err=%d mount=%d/%d mount2=%d/%d mount3=%d/%d mount4=%d/%d", native_gpu_addon_files,
              native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed, native_gpu_addon_error, native_gpu_addon_stage,
              native_gpu_addon_status, native_gpu_addon2_stage, native_gpu_addon2_status, &native_gpu_addon3_stage ? native_gpu_addon3_stage : 0,
-             &native_gpu_addon3_status ? native_gpu_addon3_status : 0);
+             &native_gpu_addon3_status ? native_gpu_addon3_status : 0, &native_gpu_addon5_stage ? native_gpu_addon5_stage : -99,
+             &native_gpu_addon5_status ? native_gpu_addon5_status : -99);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&t970_usb_shell_probe[0]) {
+    char row[120];
+    snprintf(row, sizeof row, "SH probe=%d weak=%d parse=%d val=%d call=%d rc=%d", t970_usb_shell_probe[0], t970_usb_shell_probe[1],
+             t970_usb_shell_probe[2], t970_usb_shell_probe[3], t970_usb_shell_probe[4], t970_usb_shell_probe[5]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&qcom_usb_shell_diag[0]) {
+    char row[260];
+#define GD(i) ((int32_t)qcom_usb_shell_diag[i])
+    snprintf(row, sizeof row, "G7c init=%d/%d/%d maj=%d node=%d on=%d open=%d gen=%d rx=%d tx=%d rxf=%d txf=%d drop=%d/%d err=%d demux=%d txm=%d ops=%d/%d rw=%d/%d bytes=%d/%d busy=%d",
+             GD(0), GD(1), GD(2), GD(3), GD(4), GD(5), GD(6), GD(7), GD(8), GD(9), GD(10), GD(11), GD(12), GD(13), GD(14),
+             GD(15), GD(16), GD(17), GD(18), GD(19), GD(20), GD(21), GD(22), GD(23));
+#undef GD
     at = put(out, at, cap, row, sizeof row);
   }
   // The OS cryptex path (kern_exec.c native_cryptex_os_view; stage 5 = a WebKit extension found through /System/Cryptexes/OS) and the
@@ -1110,10 +1132,22 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     memset(st, 0, sizeof st);
     // get_status answers only on the boot CPU; peek reads the words from any CPU (the old row was all zeros for that reason)
     if (&qcom_usb_debug_peek_status) qcom_usb_debug_peek_status(st); else qcom_usb_debug_get_status(st);
-    snprintf(row, sizeof row, "[qud] phase %u error %u core %d qcom %u restore %u dma %u hw %x trace %u/%x polls %u ev %u iofail %u | diag %u failed %u",
-             st[0], st[1], (int)st[2], st[3], st[4], st[5], st[15], st[16], st[17], st[20], st[21], st[22],
+    snprintf(row, sizeof row, "[qud] phase %u error %u core %d qcom %u restore %u dma %u hw %x trace %u/%x traceb %x traces %u polls %u ev %u iofail %u | diag %u failed %u",
+             st[0], st[1], (int)st[2], st[3], st[4], st[5], st[15], st[16], st[17], st[18], st[19], st[20], st[21], st[22],
              &t970_qud_diag_phase ? t970_qud_diag_phase : 0, &t970_qud_diag_failed ? t970_qud_diag_failed : 0);
     at = put(out, at, cap, row, sizeof row);
+    // Trace history ring appended after control_rejected in qcom_usb_debug_status (st[76..100]):
+    // entry i is event/a/b at st[76+3i..78+3i], trace_hist_next is st[100]. Printed oldest
+    // first (from the next slot, wrapping), four entries per row as slot:event/a/b.
+    for (unsigned half = 0; half < 2; ++half) {
+      char hrow[120];
+      unsigned n = (unsigned)snprintf(hrow, sizeof hrow, "[qud h%u] next %u", half + 1, st[100] & 7u);
+      for (unsigned k = 0; k < 4; ++k) {
+        unsigned slot = (st[100] + half * 4 + k) & 7u, base = 76u + slot * 3u;
+        if (n < sizeof hrow) n += (unsigned)snprintf(hrow + n, sizeof hrow - n, " %u:%x/%x/%x", slot, st[base] & 0xffffu, st[base + 1], st[base + 2]);
+      }
+      at = put(out, at, cap, hrow, sizeof hrow);
+    }
   }
   // gts7xlwifi: the boot-time CPU write/read test of DRAM at or above 0x200000000 (t970-dram-holes.patch, t970-memtest=1).
   if (&t970_memtest_result && t970_memtest_result[5]) {
@@ -1257,6 +1291,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     char row[136];
     snprintf(row, sizeof row, "[gpu step] %u", &t970_gpu_step ? t970_gpu_step : 0);
     at = put(out, at, cap, row, sizeof row);
+    // Boot22 step-0 entry diagnostics (GpuProbe.cpp native_gpu_diag): which early return it took.
+    if (&t970_gpu_diag) {
+      snprintf(row, sizeof row, "[gpu diag] called=%u parse=%u mode=%u start_ret=%u step=%u", t970_gpu_diag[0], t970_gpu_diag[1],
+               t970_gpu_diag[2], t970_gpu_diag[4], &t970_gpu_step ? t970_gpu_step : 0);
+      at = put(out, at, cap, row, sizeof row);
+      snprintf(row, sizeof row, "[gpu diag2] gmode=%u gmode0=%u start_ret_s=%d", t970_gpu_diag[3], t970_gpu_diag[5],
+               (int)t970_gpu_diag[4]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     for (unsigned r = 0; r < 31; ++r) {   // kRows in GpuProbe.cpp
       if (!t970_gpu_rows[r][0]) continue;
       snprintf(row, sizeof row, "[gpu %u] %.119s", r, t970_gpu_rows[r]);
@@ -2113,16 +2156,39 @@ static uint32_t copy_msgbuf(uint8_t *out) {
   return n;
 }
 
+static int blog_dbg_got, blog_dbg_mode, blog_dbg_weak, blog_dbg_alloc, blog_dbg_lock;
+static int blog_dbg_thread, blog_dbg_wstate, blog_dbg_open_rc, blog_dbg_tries;
+static uint64_t blog_dbg_first, blog_dbg_blocks;
+static char blog_dbg_why[32];
+
 static void writer(void *arg, wait_result_t result) {
   (void)arg; (void)result;
+  blog_dbg_wstate = 1;
   thread_set_thread_name(current_thread(), "boot_log");
   uint64_t first = 0, blocks = 0;
   const char *why = "";
   boot_log_state = 1;
   // The window exists once NativeUfs has read the root layout; until then the open is refused ("no root layout").
+  blog_dbg_wstate = 2;
   while (!native_ufs_log_open(&first, &blocks, &why)) {
+    ++blog_dbg_tries; blog_dbg_open_rc = 0; blog_dbg_wstate = 2;
+    strlcpy(blog_dbg_why, why && *why ? why : "-", sizeof blog_dbg_why);
+    if (&qcom_usb_debug_write) {
+      char dbg[160];
+      int n = snprintf(dbg, sizeof dbg, "BOPEN fail try=%d why=%s\n", blog_dbg_tries, blog_dbg_why);
+      if (n > 0) qcom_usb_debug_write(dbg, (size_t)n < sizeof dbg ? (size_t)n : sizeof dbg - 1);
+    }
     if (strcmp(why, "no root layout")) {boot_log_state = 3; return;}
     IOSleep(1000);
+  }
+  ++blog_dbg_tries; blog_dbg_open_rc = 1; blog_dbg_wstate = 3;
+  blog_dbg_first = first; blog_dbg_blocks = blocks;
+  strlcpy(blog_dbg_why, why && *why ? why : "-", sizeof blog_dbg_why);
+  if (&qcom_usb_debug_write) {
+    char dbg[160];
+    int n = snprintf(dbg, sizeof dbg, "BOPEN ok first=%llu blocks=%llu tries=%d\n",
+                     (unsigned long long)first, (unsigned long long)blocks, blog_dbg_tries);
+    if (n > 0) qcom_usb_debug_write(dbg, (size_t)n < sizeof dbg ? (size_t)n : sizeof dbg - 1);
   }
   boot_log_first_lba = first;
   /* Put the previous run's log back on the console before the new header replaces it. An
@@ -2138,12 +2204,15 @@ static void writer(void *arg, wait_result_t result) {
       blocks > (uint64_t)LogSlotFirst + LogSlotBlocks) {
     _Static_assert(sizeof(struct boot_log_header) <= LogBlock, "the header must fit in one block");
     struct boot_log_header previous;
+    blog_dbg_wstate = 4;
     if (native_ufs_log_read_bytes(0, sizeof previous, &previous) && memcmp(previous.magic, "SHLOG001", 8) == 0 &&
         previous.slot_count && previous.slots_written && previous.slot_blocks == LogSlotBlocks) {
       uint32_t slot = (previous.slots_written - 1u) % previous.slot_count;
       /* Sized to exactly what the block read writes: LogSlotBlocks * LogBlock bytes. */
       static char previous_slot[LogSlotBlocks * LogBlock];
+      blog_dbg_wstate = 5;
       if (native_ufs_log_read(LogSlotFirst + (uint64_t)slot * LogSlotBlocks, LogSlotBlocks, previous_slot)) {
+        blog_dbg_wstate = 6;
         size_t end = sizeof previous_slot;
         while (end && previous_slot[end - 1] == 0) --end;
         size_t begin = end > 1536 ? end - 1536 : 0;
@@ -2159,6 +2228,7 @@ static void writer(void *arg, wait_result_t result) {
     }
   }
   const uint32_t slot_count = (uint32_t)((blocks - LogSlotFirst) / LogSlotBlocks);
+  blog_dbg_wstate = 7;
   if (&native_ufs_export_blocks && &native_ufs_export_write) {
     IOLockLock(export_lock);
     export_region = (uint32_t)native_ufs_export_blocks();
@@ -2205,6 +2275,7 @@ static void writer(void *arg, wait_result_t result) {
   uint32_t diag_at = 0;
   if (&boot_diag_scan && &boot_diag_stream) PE_parse_boot_argn("diag-export", &diag_at, sizeof diag_at);
   uint32_t errors = 0;
+  blog_dbg_wstate = 8;
   boot_log_state = 2;
   for (;;) {
     const unsigned now = (unsigned)((log_ticks() - start) / f);
@@ -2283,13 +2354,19 @@ void boot_log_tick(unsigned now) {
       if (&boot_reset_watchdog) boot_reset_watchdog(autoreset + 60, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
     }
     uint32_t mode = 0;
-    if (PE_parse_boot_argn("log", &mode, sizeof mode) && mode == 1 &&
-        &native_ufs_log_open && &native_ufs_log_write && &native_ufs_log_sync) {
+    blog_dbg_got = PE_parse_boot_argn("log", &mode, sizeof mode);
+    blog_dbg_mode = (int)mode;
+    blog_dbg_weak = (&native_ufs_log_open && &native_ufs_log_write && &native_ufs_log_sync);
+    if (blog_dbg_got && mode == 1 && blog_dbg_weak) {
       boot_log_buffer = (uint8_t *)IOMallocAligned(LogMsgBlocks * LogBlock, LogBlock);
+      blog_dbg_alloc = boot_log_buffer != NULL;
       if (boot_log_buffer) {
         export_lock = IOLockAlloc();
+        blog_dbg_lock = export_lock != NULL;
         thread_t thread;
-        if (kernel_thread_start_priority(writer, 0, BASEPRI_KERNEL, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+        int krc = kernel_thread_start_priority(writer, 0, BASEPRI_KERNEL, &thread);
+        blog_dbg_thread = krc;
+        if (krc == KERN_SUCCESS) thread_deallocate(thread);
       }
     }
   }
@@ -2303,6 +2380,15 @@ void boot_log_tick(unsigned now) {
       char row[64];
       const int n = snprintf(row, sizeof row, "BLPHASE t=%us phase=%u\n", now, phase);
       if (n > 0 && &qcom_usb_debug_write) qcom_usb_debug_write(row, (size_t)n < sizeof row ? (size_t)n : sizeof row - 1);
+      {
+        char dbg[256];
+        const int d = snprintf(dbg, sizeof dbg,
+          "BDBG t=%us got=%d mode=%d weak=%d alloc=%d lock=%d th=%d ws=%d try=%d open=%d first=%llu blocks=%llu why=%s\n",
+          now, blog_dbg_got, blog_dbg_mode, blog_dbg_weak, blog_dbg_alloc, blog_dbg_lock, blog_dbg_thread,
+          blog_dbg_wstate, blog_dbg_tries, blog_dbg_open_rc,
+          (unsigned long long)blog_dbg_first, (unsigned long long)blog_dbg_blocks, blog_dbg_why);
+        if (d > 0 && &qcom_usb_debug_write) qcom_usb_debug_write(dbg, (size_t)d < sizeof dbg ? (size_t)d : sizeof dbg - 1);
+      }
       /* A writer stopped inside a UFS write cannot put its last slot on the medium, so the transport's own view of the
        * command on the wire and of the gHost.lock holder (ages in us) goes out with the heartbeat (lock-free reader). */
       if (&native_ufs_poll_text && &qcom_usb_debug_write) {

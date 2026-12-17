@@ -6,6 +6,7 @@
 #include "QcomUsbBuffer.h"
 #include "QcomUsbControl.h"
 #include "QcomUsbScreenshot.h"
+#include "QcomUsbShell.h"
 #include "../usb/Dwc3.h"
 #include "../soc/QcomUsbQualify.h"
 #include "../soc/QcomUsbDmaDomain.h"
@@ -60,7 +61,7 @@ static struct {
     uint64_t seed;
 } usb_control_context;
 static volatile unsigned int control_started, control_enabled;
-static volatile unsigned int control_hook_owned, control_reboot_requested;
+static volatile unsigned int control_hook_owned, control_reset_supported, control_reboot_requested;
 static volatile unsigned int control_reboot_taken, control_reboot_armed;
 static volatile uint32_t control_rejected, control_reply_count, control_failures;
 static volatile uint32_t control_reboot_seq, control_reboot_generation;
@@ -102,17 +103,19 @@ static void platform_smc_reset(void)
 #endif
     for (;;) __asm__ volatile("wfe" ::: "memory");
 }
-/* Reset straight to the bootloader, skipping the orderly shutdown path.
+/* Reset directly, skipping the orderly shutdown path.
  *
  * reboot_kernel(0, NULL) unmounts every filesystem first, and measured 2026-10-27 that
  * path panics on this board: vfs_unmountall -> dounmount -> apfs_unmount -> vflush ->
  * vnode_rele_ext reports "usecount -ve : 4294967295" at vfs_subr.c:2692, because the
  * SystemOS union mount drops one more reference on the root vnode than it took. The
  * panic lands before the reset, so the IMEM reason cell is never written and the phone
- * cannot come back to fastboot.
+ * cannot come back to recovery or fastboot.
  *
  * This path writes the reason cell and issues PSCI SYSTEM_RESET with no filesystem work
- * at all. A reset discards nothing that the volumes hold, which is what a reset is. */
+ * at all. Preference is recovery so the host can pull BootLog and flash the next boot
+ * over ADB without a physical key chord. A board without boot_reset_recovery falls back
+ * to boot_reset_bootloader. */
 void qcom_usb_debug_control_reset_now(void)
 {
     /* Hand the reset to the board's own implementation instead of writing IMEM here.
@@ -123,12 +126,16 @@ void qcom_usb_debug_control_reset_now(void)
      * known to accept. Measured 2026-10-27: this module's own 4-byte ml_io_map write
      * restarted the kernel instead of returning to fastboot, twice.
      *
-     * boot_reset_bootloader writes the cell, verifies it, then issues PSCI SYSTEM_RESET,
-     * and returns only when something refused; text says what. */
+     * The weak imports write the cell, verify it, then issue PSCI SYSTEM_RESET and drop
+     * PS_HOLD. They return only when something refused; text says what. */
+    extern int boot_reset_recovery(char *, unsigned) __attribute__((weak_import));
     extern int boot_reset_bootloader(char *, unsigned) __attribute__((weak_import));
-    if (&boot_reset_bootloader) {
+    int (*platform_reset)(char *, unsigned) = 0;
+    if (&boot_reset_recovery) platform_reset = boot_reset_recovery;
+    else if (&boot_reset_bootloader) platform_reset = boot_reset_bootloader;
+    if (platform_reset) {
         char text[160];
-        int rc = boot_reset_bootloader(text, sizeof(text));
+        int rc = platform_reset(text, sizeof(text));
         /* Only reached when it refused, since success resets the SoC. */
         {
             char line[192];
@@ -567,10 +574,17 @@ static int clean_tables(void *cookie, void *cpu, QUSB_U32 bytes)
 }
 static void core_trace(void *cookie, enum dwc3_trace event, uint32_t a, uint32_t b)
 {
+    uint32_t slot;
     (void)cookie;
     native.status.last_trace = (uint32_t)event;
     native.status.trace_a = a; native.status.trace_b = b;
     native.status.traces++;
+    slot = native.status.trace_hist_next & 7u;
+    native.status.trace_hist[slot].event = (uint16_t)event;
+    native.status.trace_hist[slot].reserved = 0;
+    native.status.trace_hist[slot].a = a;
+    native.status.trace_hist[slot].b = b;
+    native.status.trace_hist_next = (slot + 1u) & 7u;
 }
 static int halt_inherited(void)
 {
@@ -1427,8 +1441,13 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
         break;
     }
     case SXNU_CONTROL_VERB_REBOOT:
-        if (!__atomic_load_n(&control_hook_owned, __ATOMIC_ACQUIRE))
-            reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR", "nohook");
+        /* The direct reset path does not call PE_halt_restart, so the control
+         * worker needs only the enabled channel, not ownership of the optional
+         * PE callback. Requiring control_hook_owned here broke REBOOT whenever
+         * another PE callback was already installed. */
+        if (!__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) ||
+            !__atomic_load_n(&control_reset_supported, __ATOMIC_ACQUIRE))
+            reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR", "disabled");
         else if (__atomic_load_n(&control_reboot_requested, __ATOMIC_ACQUIRE) ||
                  __atomic_load_n(&control_reboot_taken, __ATOMIC_ACQUIRE))
             reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR", "busy");
@@ -1513,6 +1532,7 @@ int qcom_usb_debug_control_start(void)
                 __atomic_compare_exchange_n(&PE_halt_restart, &halt_expected,
                   qcom_usb_control_halt_restart, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     __atomic_store_n(&control_hook_owned, installed ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&control_reset_supported, (QUD_PSCI_SMC_RESET ? 1u : 0u), __ATOMIC_RELEASE);
     __atomic_store_n(&control_enabled, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&control_started, 2u, __ATOMIC_RELEASE);
     return 1;
@@ -1537,7 +1557,8 @@ int qcom_usb_debug_control_arm_reboot(void)
     uint64_t flags;
     uint32_t generation;
     int armed = 0;
-    if (!__atomic_load_n(&control_hook_owned, __ATOMIC_ACQUIRE) ||
+    if (!__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&control_reset_supported, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&control_reboot_requested, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&control_reboot_taken, __ATOMIC_ACQUIRE) || !acquire(&flags)) return 0;
     generation = __atomic_load_n(&control_reboot_generation, __ATOMIC_ACQUIRE);
@@ -1659,20 +1680,41 @@ void qcom_usb_debug_poll(void)
     uint32_t generation = 0;
     size_t control_bytes_count = 0;
     int observed = 0;
-    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
+    int shell = qcom_usb_shell_running();
+
+    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) {
+        return;
+    }
     (void)poll_owned();
-    if (__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) &&
+    if ((__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) || shell) &&
         native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
         buffer_status_owned();
         bytes_copy(&control_status, &native.status, sizeof(control_status));
         generation = dwc3_rx_generation(native.core);
         control_bytes_count = dwc3_read(native.core, control_bytes,
-                                            sizeof(control_bytes));
+            sizeof(control_bytes));
         observed = 1;
     }
     release(flags);
-    if (observed)
-        control_service(control_bytes, control_bytes_count, generation, &control_status);
+    if (observed) {
+        size_t console_count = control_bytes_count;
+
+        if (shell) {
+            console_count = qcom_usb_shell_demux(control_bytes,
+                control_bytes_count);
+        }
+        control_service(control_bytes, console_count, generation,
+            &control_status);
+        if (shell) {
+            uint8_t shell_tx[256];
+            size_t shell_tx_count = qcom_usb_shell_transmit(shell_tx,
+                sizeof(shell_tx));
+            if (shell_tx_count != 0 && acquire(&flags)) {
+                (void)dwc3_queue(native.core, shell_tx, shell_tx_count);
+                release(flags);
+            }
+        }
+    }
 }
 void qcom_usb_debug_panic_prepare(void)
 {

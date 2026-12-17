@@ -1350,7 +1350,7 @@ out:
 	thread_terminate_self();
 }
 
-static void
+void
 qcom_usb_start_reboot_once(void)
 {
 	thread_t thread = THREAD_NULL;

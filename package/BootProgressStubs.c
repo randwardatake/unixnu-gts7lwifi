@@ -331,12 +331,12 @@ __attribute__((weak)) int (*native_adreno_dram_read32)(uint64_t, uint32_t *) = 0
  * measurement. The struct's first two fields are phase and error, which is all this writes. */
 __attribute__((weak)) void qcom_usb_debug_get_status(void *status)
 {
-  /* The real function copies 304 bytes; fill the same span so the caller's buffer is fully
+  /* The real function copies 408 bytes; fill the same span so the caller's buffer is fully
    * defined either way. */
   volatile unsigned char *bytes = (volatile unsigned char *)status;
   unsigned i;
   if (!bytes) return;
-  for (i = 0; i < 304u; ++i) bytes[i] = 0xffu;
+  for (i = 0; i < 408u; ++i) bytes[i] = 0xffu;
 }
 
 // gts7xlwifi direct scanout rows (BootLog.c [direct]); the real ones live in GopFramebuffer and ShengUfs.

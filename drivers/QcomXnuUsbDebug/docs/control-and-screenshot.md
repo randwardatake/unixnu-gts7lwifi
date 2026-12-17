@@ -69,12 +69,14 @@ static int capture_rgb(void *cookie, uint8_t *rgb, size_t capacity,
 | --- | --- | --- |
 | HELLO | 返回 session/last_seq | 控制未开启或链路未就绪时无应答 |
 | PING / STATUS | 状态及计数 | 会话/序号/CRC 不合法时拒绝 |
-| REBOOT | `state=queued` | `nohook` 或已有重启请求 |
+| REBOOT | `state=queued` | `disabled` when the control channel is off or SoC reset capability is unavailable (`QUD_PSCI_SMC_RESET=0`); `busy` when a reboot is already requested/taken |
 | SCREENSHOT | `state=ready`，宽高、原始/编码长度、CRC、frame、encoding | `unavailable`、`capture-failed`、`busy` |
 | SHOTNEXT | `state=data`，frame/offset/data | `noimage` 或 `done` |
+
+When REBOOT is accepted (`queued`), the worker drains and delays, then resets directly. It prefers `boot_reset_recovery` (writes a recovery reason and resets so the host can pull BootLog and flash over ADB), falls back to `boot_reset_bootloader`, then falls back to the platform SMC reset. It skips filesystem unmount because orderly `reboot_kernel` can panic at APFS unmount. If a recovery/bootloader reset returns refused, the log records `QCOM USB REBOOT refused: rc=...` and the SMC fallback is used. `queued` means the command was accepted; the actual reset and recovery must still be observed on the device.
 
 frame 是生成快照的命令序号；每块最多 192 字节，使用 hex 放入 data 字段。`encoding=rgb` 表示紧密 RGB888；`rle` 为连续 `[count,R,G,B]` 四字节组，count 为 1..255，仅当编码较短时采用。CRC32 针对解码后的整帧 RGB。Mac 校验会话、事务、frame、严格连续 offset、长度及整帧 CRC，之后用标准库生成 8bit RGB PNG，并打印尺寸、CRC 和 SHA256。
 
 ## 故障定位
 
-没有枚举时，先检查启动参数、平台供电/PHY/device 交接和模块 status，再根据资料核对基址及寄存器布局。能采日志但无控制时检查 worker 是否启动及 `qcom-usb-ctl=1`。`nohook` 检查 SoC reset 资格及其他 PE 回调所有权。`unavailable` 表示显示驱动没有注册；`capture-failed` 检查映射、尺寸、格式和 provider 返回值。帧错位或超时后重新发起完整截图，不拼接多个会话的数据。
+没有枚举时，先检查启动参数、平台供电/PHY/device 交接和模块 status，再根据资料核对基址及寄存器布局。能采日志但无控制时检查 worker 是否启动及 `qcom-usb-ctl=1`。`disabled` on REBOOT means the control channel is disabled or the SoC reset capability is unavailable (`QUD_PSCI_SMC_RESET=0`); it does not require ownership of the optional `PE_halt_restart` callback, because the direct reset path does not call that callback. `unavailable` 表示显示驱动没有注册；`capture-failed` 检查映射、尺寸、格式和 provider 返回值。帧错位或超时后重新发起完整截图，不拼接多个会话的数据。

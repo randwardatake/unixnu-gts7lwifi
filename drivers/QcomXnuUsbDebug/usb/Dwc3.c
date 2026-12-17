@@ -446,18 +446,22 @@ static int device_event(struct dwc3 *d, unsigned event)
     unsigned i, speed;
     trace(d, DWC3_TRACE_DEVICE_EVENT, event, rd(d, DWC3_DSTS));
     if (event == DWC3_DEVT_USBRST || event == DWC3_DEVT_DISCONN) {
+        uint8_t setup_armed = d->control_state == CTRL_SETUP && d->active[0];
         d->configured = d->dtr = d->zlp_pending = 0;
         rx_reset(d);
         if (end_noncontrol(d)) return -4;
-        /* EP0 SETUP/STATUS have special hardware rules; only an active DATA
-         * transfer needs ENDTRANSFER before resetting the control state. */
-        if (d->control_state == CTRL_IN_ACTIVE && end_transfer(d, 1)) return -4;
-        if (d->control_state == CTRL_OUT_ACTIVE && end_transfer(d, 0)) return -4;
+        /* An armed EP0 SETUP TRB stays owned by the controller across a bus
+         * reset/disconnect. Like Linux's dwc3_ep0_reset_state, leave it alone
+         * when already in SETUP; otherwise end any active control stage so a
+         * new SETUP can be armed after CONNECTDONE. */
+        if (setup_armed) {
+            if (end_transfer(d, 1)) return -4;
+        } else if (end_transfer(d, 0) || end_transfer(d, 1)) return -4;
         for (i = 0; i < EP_COUNT; i++) d->active[i] = 0;
+        if (setup_armed) d->active[0] = 1;
         wr(d, DWC3_DALEPENA, 3);
         wr(d, DWC3_DCFG, rd(d, DWC3_DCFG) & ~DWC3_DCFG_DEVADDR_MASK);
         d->control_state = CTRL_SETUP;
-        /* The next CONNECTDONE arms a new SETUP transfer. */
         return 0;
     }
     if (event == DWC3_DEVT_CONNECTDONE) {
@@ -471,6 +475,9 @@ static int device_event(struct dwc3 *d, unsigned event)
             configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, d->super_speed ? 512 : 64, 1) ||
             configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
             configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1)) return -4;
+        /* A SETUP TRB preserved across reset is already armed; arming a second
+         * one before the first completes returns DEPEVT_TRANSFER_NO_RESOURCE. */
+        if (d->active[0]) return 0;
         return setup_phase(d);
     }
     if (event == DWC3_DEVT_EVNTOVERFLOW || event == DWC3_DEVT_ERRTICERR) return -7;
