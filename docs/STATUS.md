@@ -459,3 +459,13 @@ Stock `userdata` (`sda35`) is untouched.
 - Control `REBOOT` returned recovery ADB in ~18 s; `xnu_logs.py collect`
   archived logs and BootLog boot_id `0x256c65b7` (uptime 88 s, 45/509 slots,
   reset mark PON ok) under `runs/boot48-mad-20261217/`.
+
+### Session record — original boot image restored (2026-12-18)
+
+- At the user's request I restored the original LineageOS boot image from the
+  4TB backup (`gts7lwifi-fullbackup-20261214/partitions/boot.img`, SHA-256
+  `a226edf7b38b7b95959d25b53d7c9372c48110cb3084cb46b60bea009c2e1ad9`) to
+  `/dev/block/sda22`.  The on-device 68 MiB readback matched that SHA-256.
+- The tablet was rebooted to system from recovery.  It did not enumerate over
+  USB on the host within the following ~80 seconds; sda36 XNU ESP and sda37
+  Boot48 patched Data were left unchanged.
